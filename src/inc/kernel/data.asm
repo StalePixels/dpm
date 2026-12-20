@@ -1,7 +1,7 @@
 ;-----------------------------------------------------------------------------
 ; .DPM bootROM/kernel dynamic data
 ;-----------------------------------------------------------------------------
-; © D. 'Xalior' Rimron-Soutter, license: https://opensource.org/licenses/lgpl-3.0.html
+; © D. 'Xalior' Rimron-Soutter, license: https://opensource.org/license/mit
 ;
 ; A CP/M 2.2 Emulator for the Next - plays nice with BASIC, provides a FSB based
 ; filesystem layer emulator to allow limited access on FAT32 formatted drives.
@@ -21,7 +21,7 @@ strings:
         
 .greeting:
         DB DPMname, " v", DPMversion, " ZXNext CPM Emulator", 10, 13
-        DB COPYRIGHT, "lGPLv3 ",DPMyear," D. 'Xalior' Rimron-Soutter", 10, 13, 10, 13
+        DB COPYRIGHT, "MIT ",DPMyear," D. 'Xalior' Rimron-Soutter", 10, 13, 10, 13
         DB "ESXDOS Bootstrapping...", 10, 13, 0
 
 .unimplimented:
@@ -119,9 +119,6 @@ dynamic_data:
         ds    16        ;DISK GROUP MAP
 .fcb_current_rec:
         ds    1        ;CURRENT RECORD NUMBER
-
-.store_source:
-        dw 0
 
 
 config:

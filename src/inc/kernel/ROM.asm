@@ -1,7 +1,7 @@
 ;-----------------------------------------------------------------------------
 ; .DPM bootROM/kernel helper functions
 ;-----------------------------------------------------------------------------
-; © D. 'Xalior' Rimron-Soutter, license: https://opensource.org/licenses/lgpl-3.0.html
+; © D. 'Xalior' Rimron-Soutter, license: https://opensource.org/license/mit
 ;
 ; A CP/M 2.2 Emulator for the Next - plays nice with BASIC, provides a FSB based
 ; filesystem layer emulator to allow limited access on FAT32 formatted drives.
@@ -665,67 +665,6 @@ strcpy:
         jr      strcpy
 .done
         ret
-
-;-----------------------------------------------------------------------------
-;-- BDOS file handler helpers
-;-----------------------------------------------------------------------------
-
-;
-; Pass in de -> fcb
-; Transfer all the filename from fcb to the filename_buffer.
-; Skip NULLs spaces and add in the ".", and terminate with NULL.
-; Preserves de.
-; kr_copy_fcb_to_buffers_preserving_spaces:
-;         push    de
-;         ex      de, hl                  ; hl = fcb
-;         ld      de, cache.filename ; de = address of filename_buffer
-;         ld      a, (hl)                 ; First byte in FCB is 0 or 1-16. We want 0=>A, 15=>P
-;         cp      0                       ; Is requested drive 0, if so it means "current", don't change
-;         jr      nz, .buffer1
-;         ld      a, (BDOS.current_disk)  ; Select current drive, as FCB was zero.
-;         inc     a                       ; Adjust 0-15 to 1-16
-; .buffer1:
-;         add     a, 'A'-1
-;                                         ; Chance to selected drive letter
-;         ld      (de), a
-;         inc     de
-;         ld      a, '/'
-;         ld      (de), a
-;         inc de
-;         inc hl
-;         push hl
-;         ld b, 8
-; .copy_fcb1_ps:
-;         ld a, (hl)
-;         inc hl
-;         cp 0
-;         jr z, .copy_fcb2_ps
-;         ld (de), a
-;         inc de
-;         djnz .copy_fcb1_ps
-; .copy_fcb2_ps:
-;         ld a, '.'                   ; Put in the dot
-;         ld (de), a
-;         inc de
-
-;         pop hl
-;         ld bc, 8
-;         add hl, bc                   ; Move along to extension
-;         ld b, 3
-; .copy_fcb3_ps:
-;         ld a, (hl)
-;         inc hl
-;         cp 0
-;         jr z, .copy_fcb4_ps
-;         ld (de), a
-;         inc de
-;         djnz .copy_fcb3_ps
-; .copy_fcb4_ps:
-;         xor a
-;         ld (de),a
-;         pop de
-;         ret
-
 
 ;-----------------------------------------------------------------------------
 ;-- Kernel routine used during handing control from BOOTROM to BIOS
@@ -1739,23 +1678,20 @@ bdos_dispatch:
         ld      a, c
         cp      BDOS_FUNCS
         jr      nc, .out_of_range
-        push    de
-        ld      hl, bdos_table               ; Base entry in jump table
-        ld      e, c                         ; Function number into DE
-        ld      d, 0                         ;
-        add     hl, de                       ; Add it to HL...
-        add     hl, de                       ; ...twice - to get right (16bit) address
-        ld      e, (hl): inc hl: ld d, (hl)  ; ld de, (hl)
-        ex      de, hl                       ; HL now holds address of the BDOS call
-        pop     de                           ; & DE the parameters for the call
+        ld      hl, bdos_table
+        add     hl, a
+        add     hl, a                        ; Two bytes to an entry
+        ld      a, (hl)
+        inc     hl
+        ld      h, (hl)
+        ld      l, a                         ; The routine's address
 
     IF DPM_DEBUG
-            push    af
             ld      a, l : call KERNEL_DEBUG.tm_a_loc76
             ld      a, h : call KERNEL_DEBUG.tm_a_loc78
-            pop     af
     ENDIF
 
+        ld      a, c
         jp      (hl)
 .out_of_range:
         xor     a
@@ -1901,7 +1837,7 @@ BDOS_IO_SET:        ; Function 8
         ld      (IOBYTE_A), a
         jp      ret0_in_a
 
-; Print the string at DE to the CON: device until we see a "$". The string
+; Print the string at DE, which ends at the first "$", on the CON: device. It
 ; may be anywhere in userland, so it is copied into dma_cache a piece at a
 ; time and printed from there.
 BDOS_C_WRITESTR:
@@ -2025,11 +1961,11 @@ BDOS_C_READSTR:
 
 .store:
         ld      hl, KERNEL_BDOS.readstr.line
-        inc     (hl)                    ; Increase the final-chars-count
+        inc     (hl)                    ; nc + 1
         ld      e, (hl)
         ld      d, 0
         add     hl, de                  ; HL = place for this char
-        ld      (hl), a                 ; Store the char in the buffer
+        ld      (hl), a
         call    .echo
         jp      .read_to_buffer
 
@@ -2059,7 +1995,7 @@ BDOS_C_READSTR:
 
 .backspace:
         ld      hl, KERNEL_BDOS.readstr.line
-        ld      a, (hl)                 ; If final-chars is zero we can't go back any more
+        ld      a, (hl)                 ; Nothing typed, nothing to rub out
         or      a
         jp      z, .read_to_buffer
         ld      b, a
@@ -2068,7 +2004,7 @@ BDOS_C_READSTR:
         dec     b
         call    .columns                ; C = column before it
         ld      hl, KERNEL_BDOS.readstr.line
-        dec     (hl)                    ; Decrease final-chars-count
+        dec     (hl)                    ; nc - 1
         ld      a, d
         sub     c
         ld      b, a                    ; B = columns it took
@@ -2208,24 +2144,23 @@ BDOS_C_STAT:
         ld      b, 0
         ret
 
+;
+; Returns HL = $0022: CP/M, version 2.2
 BDOS_S_BDOSVER:
-        ld a, $22                   ; This is CP/M v2.2
-        ld b, 0
+        ld      b, $00
+        ld      a, $22
         ret
 
 ;
 ; Reset the disk system: every drive read-write and logged out, then drive A
 ; selected and the DMA address set to $0080.
 BDOS_DRV_ALLRESET:
-        ld      hl, 0
-        ld      (KERNEL_BDOS.login_vector), hl
-        ld      (KERNEL_BDOS.ro_vector), hl
-        ld      e, 0
-        call    BDOS_DRV_SET                           ; Choose disk A:
-
-        ld      hl, $0080
-        ld      (KERNEL_BDOS.dma_address), hl                 ; Set standard DMA location
-        
+        ld      de, TBUFF_A
+        ld      (KERNEL_BDOS.dma_address), de
+        ld      de, 0                       ; E = drive A
+        ld      (KERNEL_BDOS.login_vector), de
+        ld      (KERNEL_BDOS.ro_vector), de
+        call    BDOS_DRV_SET
         jp      ret0_in_a
 
 ;
@@ -2233,11 +2168,11 @@ BDOS_DRV_ALLRESET:
 ; Doesn't actually change set the drive letter on NextZXOS, but uses a change and back to detect it.
 ; A drive that does not exist gives the Select error, which does not return.
 BDOS_DRV_SET:
-        call    KERNEL_BDOS.handle_close_all        ; If we are changing disks, close any files
+        call    KERNEL_BDOS.handle_close_all        ; Files do not stay open across a drive change
         push    de
-        ld      a, e                                ; Disk is in E, copy to A.   0 = A:, 15 = P:
+        ld      a, e
 
-        cp      16                                  ; Make sure desired disk is in range 0..15
+        cp      16                                  ; No drive after P:
         jp      nc, .error
 
         cp      2
@@ -2255,7 +2190,7 @@ BDOS_DRV_SET:
 
 .virtual_drive:                                 ; Handle ESXDOS folder-as-a-drive, a is 0 or 1
         pop     de : push de                        ; restore E
-        ld      b, e                                ; Disk is in E, copy to B.   0 = A:, 15 = P:
+        ld      b, e
         ld      a, (KERNEL_BDOS.current_user)
         ld      c, a                                ; User number copied to C.   0 thru 15
         ld      hl, KERNEL_BDOS.current_esxdos.filepath; Destination pointer for path in HL
@@ -2296,7 +2231,7 @@ BDOS_DRV_SET:
 ; unmodified), as CP/M's open does whatever the caller left there. Sets rc
 ; for the extent the FCB names (ex) from the file size; cr is left alone,
 ; the caller sets it.
-;  Return a = 0 for success, a = 255 for error.
+; Returns 0, or 255 if the file cannot be opened.
 BDOS_F_OPEN:
         call    BDOS.cache_calling_fcb ; Userland call, cache FCB for use in kernel
         xor     a
@@ -2384,49 +2319,45 @@ BDOS_F_SNEXT:
 ; file that is read-only, gives the R/O error, which does not return.
 ; Returns 0 for success, 255 if no file matches.
 BDOS_F_DELETE:
-        call    BDOS.cache_calling_fcb ; Userland call, cache FCB for use in kernel
+        call    BDOS.cache_calling_fcb
         call    KERNEL_BDOS.check_drive_writable
-        ld      a, 255                              
-        ld      (KERNEL_BDOS.current_esxdos.delete_flag), a; Store the result
-        
-        ld      a, (de)                             ; Put Drive Name into A
-        ld      (KERNEL.dynamic_data.store_source), a; And then write it to somewhere safe
-
-.loop:
-        ld      a, '?'
-        ld      (BDOS.fcb_cache.ex), a              ; One entry for each file
+        ld      hl, BDOS.fcb_cache.ex
+        ld      (hl), '?'                           ; One entry for each file
+        ld      a, (BDOS.fcb_cache)
+        ld      b, a                                ; B = the drive byte asked for
+        ld      c, 255                              ; C = the result, 0 once a file is deleted
+; Each pass looks for the first match that is left, so no search is open while
+; the folder changes.
+.next_file:
+        push    bc
         call    KERNEL_BDOS.search_first            ; The entry in dma_cache, the file in current_esxdos.entry
-        push    af
-        call    KERNEL_BDOS.search_close            ; Start from scratch each time
-        pop     af
-        cp      255
-        jr      z, .done
+        ld      c, a
+        call    KERNEL_BDOS.search_close
+        inc     c                                   ; 255, no match?
+        pop     bc
+        jr      z, .no_more
         ld      a, (KERNEL_BDOS.current_esxdos.entry); FAT attributes
         and     fat_attr_readonly
         jr      nz, .read_only
-
-        xor     a
-        ld      (KERNEL_BDOS.current_esxdos.delete_flag), a; Store a success reult
-
-        ld      a, (KERNEL.dynamic_data.store_source)
-        ld      (BDOS.dma_cache), a                 ; The entry, as an FCB on the drive asked for
-        ld      de, BDOS.dma_cache
-        call    KERNEL_BDOS.handle_close_fcb        ; A file still open is closed before it is deleted
-        call    KERNEL_BDOS.copy_fcb_to_buffers     ; Convert it to ESXDOS paths
-        ld      a, 0                                ; Flag to denote source of filename. 0==buffer
-        call    KERNEL_BDOS.copy_buffers_to_fullpath; Join ESXDOS paths together
-        
-        ld      a, '*'                              ; Not important, filepath overrides it.
-        ld      hl, KERNEL_BDOS.current_esxdos.fullpath; Full path to file to delete
+        push    bc
+        ld      de, BDOS.dma_cache                  ; The entry serves as the file's FCB
+        ld      a, b
+        ld      (de), a
+        call    KERNEL_BDOS.handle_close_fcb        ; An open file is closed first
+        call    KERNEL_BDOS.copy_fcb_to_buffers
+        xor     a                                   ; The name is in current_esxdos.filename
+        call    KERNEL_BDOS.copy_buffers_to_fullpath
+        ld      a, '*'                              ; Not important, the path overrides it
+        ld      hl, KERNEL_BDOS.current_esxdos.fullpath
         m_kr_esxdos F_UNLINK
-        jr      c, .error
-        jr      .loop
-.done:
-        ld      a, (KERNEL_BDOS.current_esxdos.delete_flag)
+        pop     bc
+        jp      c, ret255_in_a
+        ld      c, 0
+        jr      .next_file
+.no_more:
+        ld      a, c
         ld      b, 0
         ret
-.error:
-        jp      ret255_in_a
 .read_only:
         call    KERNEL_BDOS.fcb_drive
         jp      error_ro_file
@@ -2450,10 +2381,8 @@ BDOS_F_READ:
 ;
 ; Move the cached FCB's position on one record.
 advance_position:
-        ld      de, BDOS.fcb_cache
         call    KERNEL_BDOS.get_block_num_from_fcb  ; BCDE = record number
         call    KERNEL_MATHS.inc_bcde               ; Next record
-        ld      hl, BDOS.fcb_cache
         jp      KERNEL_BDOS.set_block_num_in_fcb
 
 ;
@@ -2511,17 +2440,12 @@ BDOS_F_MAKE:
         djnz    .zero
         jp      restore_fcp_ret0_in_a
 
+; Rename a file. DE holds an FCB with the file's present name in its first 16
+; bytes and the new name in the next 16. The first drive byte selects the
+; drive; the second is ignored, and taken as the first (CP/M 2.2 manual p.
+; 5-25). A read-only drive or file gives the R/O error, which does not return.
+; Returns 0, or 255 if there is no such file or the new name is in use.
 BDOS_F_RENAME:
-    ; DE points to a FCB with the
-    ; SOURCE filename at FCB+0 and
-    ; TARGET filename at FCB+16.
-    ; The source's drive byte selects the drive; the target's drive byte is
-    ; ignored, and taken as the source's (CP/M 2.2 manual p. 5-25).
-    ; The target must not exist, and the source must.
-    ; A read-only drive or source file gives the R/O error, which does not
-    ; return.
-    ; Success a = 0
-    ; Error a = 255
         call    BDOS.cache_calling_fcb              ; Userland call, cache FCB for use in kernel
         call    KERNEL_BDOS.check_drive_writable
         ld      hl, BDOS.fcb_cache+1                ; Source name
@@ -2594,18 +2518,16 @@ BDOS_DRV_LOGINVEC:                                                              
         ld      b, h
         ret
 
-; Get the currently selected drive number, return it in A, reset B to zero at same time
+; Returns A = the current drive, 0 for A: to 15 for P:
 BDOS_DRV_GET:                                                                   ;EQU 25       $19
         ld      a, (KERNEL_BDOS.current_disk)
-        and     %00001111                       ; Make sure it is 0-15
         ld      b, 0
         ret
 
-; Set's a new DMA address (passed in DE) to the pointer address in the BDOS RAM
+; Records are read and written at DE from now on
 BDOS_F_DMAOFF:                                                                  ;EQU 26       $1A
-        ; Pass in de -> DMA Address
-        ld (KERNEL_BDOS.dma_address), de
-        jp ret0_in_a
+        ld      (KERNEL_BDOS.dma_address), de
+        jp      ret0_in_a
 
 ;
 ; Returns HL = the allocation vector, the same for every drive: one bit per
@@ -2699,26 +2621,25 @@ BDOS_DRV_DPB:                                                                   
         ld      b, h
         ret
 
-BDOS_F_USERNUM:                   ;EQU 32       $20
-    ; The user to set is passed in E. This is a value from 0 to 15.
-    ; If the value is 255 then we are asking for the current user to be returned in a.
-        ld      a, e
-        cp      255
+;
+; E = 255 returns A = the current user. Any other E sets the user to its low
+; four bits and selects the current drive again, in that user's folder.
+BDOS_F_USERNUM:                                                                 ;EQU 32       $20
+        ld      hl, KERNEL_BDOS.current_user
+        inc     e
         jr      z, .get
-.set:
-        and     %00001111                           ; Make sure it is 0-15
-        ld      (KERNEL_BDOS.current_user), a      ; Store new value
+        dec     e
+        ld      a, e
+        and     %00001111
+        ld      (hl), a
         ld      a, (KERNEL_BDOS.current_disk)
         ld      e, a
-        
-        call    BDOS_DRV_SET                ; Change to the appropriate folder, or real drive
-        ret
+        jp      BDOS_DRV_SET
 .get:
-        ld a, (KERNEL_BDOS.current_user)
-            ; call KERNEL_DEBUG.tm_a_loc0
-        ld b, 0
+        ld      a, (hl)
+        ld      b, 0
         ret
-        
+
 ;
 ; Read the record r0, r1 names to the DMA address. cr, ex and s2 are set to
 ; the record (s2's bit 7 kept) and are not moved on, so a sequential read

@@ -1,7 +1,7 @@
 /*-----------------------------------------------------------------------------
  * FATCD.COM
  *-----------------------------------------------------------------------------
- * © D. 'Xalior' Rimron-Soutter, license: https://opensource.org/licenses/lgpl-3.0.html
+ * © D. 'Xalior' Rimron-Soutter, license: https://opensource.org/license/mit
  *
  * FATCD d:         prints the FAT directory of drive d:
  * FATCD d: path    changes it, to an absolute path or one relative to it

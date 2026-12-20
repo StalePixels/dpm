@@ -1,7 +1,7 @@
 /*-----------------------------------------------------------------------------
  * fat.h
  *-----------------------------------------------------------------------------
- * © D. 'Xalior' Rimron-Soutter, license: https://opensource.org/licenses/lgpl-3.0.html
+ * © D. 'Xalior' Rimron-Soutter, license: https://opensource.org/license/mit
  *
  * The DPM control call the FAT programs share: BIOS jump table entry 29,
  * BIOS_CONTROL_OFS (84) bytes past the warm boot entry, whose address is at

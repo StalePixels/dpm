@@ -1,7 +1,7 @@
 ;-----------------------------------------------------------------------------
 ; EXIT.COM
 ;-----------------------------------------------------------------------------
-; © D. 'Xalior' Rimron-Soutter, license: https://opensource.org/licenses/lgpl-3.0.html
+; © D. 'Xalior' Rimron-Soutter, license: https://opensource.org/license/mit
 ;
 ; Ends DP/M and returns to NextZXOS. DP/M closes every open file first.
 ;

@@ -10,6 +10,10 @@
 ;
 ;    Converted to Z80-style mnemonics and slightly modified
 ;    for Z80 Playground by John Squires, January 2021
+;
+;    This is Z80CCP.ASM from https://github.com/z80playground/cpm-fat, modified
+;    for DP/M by D. 'Xalior' Rimron-Soutter, 2026. License: GNU GPL version 3,
+;    https://www.gnu.org/licenses/gpl-3.0.html
 ;    
 ;    ASSEMBLING THIS CCP FOR CP/M 2.2 *****
 ;    You    must be using a Z-80 processor to run this

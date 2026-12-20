@@ -1,7 +1,7 @@
 ;-----------------------------------------------------------------------------
 ; .DPM main memory BDOS
 ;-----------------------------------------------------------------------------
-; © D. 'Xalior' Rimron-Soutter, license: https://opensource.org/licenses/lgpl-3.0.html
+; © D. 'Xalior' Rimron-Soutter, license: https://opensource.org/license/mit
 ;
 ; A CP/M 2.2 Emulator for the Next - plays nice with BASIC, provides a FSB based
 ; filesystem layer emulator to allow limited access on FAT32 formatted drives.
@@ -20,10 +20,9 @@ serial:
         ds      6, 0
 
 entry:
-        ; The function number is passed in Register C.
-        ; The parameter is passed in DE.
-        ; Result returned in A or HL. Also, A=L and B=H on return for compatibility reasons.
-        ; KERNEL.bdos_dispatch finds the function and handles a number out of range.
+        ; C = the function, DE = its parameter. A value comes back in HL, with
+        ; A = L and B = H. KERNEL.bdos_dispatch finds the function and handles
+        ; a number out of range.
         di                                   ; The kernel runs with interrupts off
         ld      (.exit_stack), sp            ; Keep the caller's stack pointer, for the way out
         ld      sp, BIOS.stack

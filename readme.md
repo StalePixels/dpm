@@ -124,3 +124,15 @@ colours. DELETE sends BS (8). CTRL-B (Extended mode, then B) closes the
 connection and returns to the CCP.
 
 doc/dpm_architecture.md has the details of everything above.
+
+Licence
+-------
+
+DP/M is under the MIT licence, in LICENSE. Two parts are not:
+
+ * The CCP, src/CCP.asm, is modified from Z80 Playground's cpm-fat
+   (https://github.com/z80playground/cpm-fat) and is under the GNU GPL
+   version 3.
+
+ * The cpmish programs on drive A: keep their own licences. They are in
+   drive/docs/licences, with a list in its README.md.

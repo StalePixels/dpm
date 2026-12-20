@@ -1,7 +1,7 @@
 /*-----------------------------------------------------------------------------
  * CONCOLOR.COM
  *-----------------------------------------------------------------------------
- * © D. 'Xalior' Rimron-Soutter, license: https://opensource.org/licenses/lgpl-3.0.html
+ * © D. 'Xalior' Rimron-Soutter, license: https://opensource.org/license/mit
  *
  * CONCOLOR ink paper
  *

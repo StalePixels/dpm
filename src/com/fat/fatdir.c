@@ -1,7 +1,7 @@
 /*-----------------------------------------------------------------------------
  * FATDIR.COM
  *-----------------------------------------------------------------------------
- * © D. 'Xalior' Rimron-Soutter, license: https://opensource.org/licenses/lgpl-3.0.html
+ * © D. 'Xalior' Rimron-Soutter, license: https://opensource.org/license/mit
  *
  * FATDIR d:        prints the FAT directory of drive d:, then the
  *                  directories in it, one name to a line

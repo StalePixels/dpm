@@ -1,7 +1,7 @@
 ;-----------------------------------------------------------------------------
 ; TELNET.COM
 ;-----------------------------------------------------------------------------
-; © D. 'Xalior' Rimron-Soutter, license: https://opensource.org/licenses/lgpl-3.0.html
+; © D. 'Xalior' Rimron-Soutter, license: https://opensource.org/license/mit
 ;
 ; A telnet client on the Next's ESP WiFi module: TELNET host [port], port 23
 ; when there is none. It sends the ESP's AT commands, AT, AT+CIPSTART,

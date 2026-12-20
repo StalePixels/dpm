@@ -1,7 +1,7 @@
 ;-----------------------------------------------------------------------------
 ; -- DPM BDOS functions
 ; 
-; © D. 'Xalior' Rimron-Soutter, license: https://opensource.org/licenses/lgpl-3.0.html
+; © D. 'Xalior' Rimron-Soutter, license: https://opensource.org/license/mit
 ;
 ; A CP/M 2.2 Emulator for the Next - plays nice with BASIC, provides a FCB based
 ; filesystem layer emulator to allow limited access on FAT32 formatted drives.
@@ -372,76 +372,53 @@ copy_buffers_to_fullpath:
         pop     de
         ret                                         ; Fin!
 ;
-; Transfer all the filename from fcb. pointed to by DE to the filename_buffer.
-; Skip NULLs spaces and add in the ".", and terminate with NULL. The
-; attribute bit (bit 7) of each name character is dropped. The drive is
-; marked as logged in (function 24).
-; Preserves DE. Dirties A, B, C, HL
+; Split the FCB at DE into current_esxdos: diskname is its drive byte,
+; filepath the folder of its drive and the current user, filename its name as
+; "NAME.EXT". The drive is marked as logged in (function 24).
+; Preserves DE. Dirties AF, BC, HL
 copy_fcb_to_buffers:
-        push    de                          ; Save FCB pointer on stack
-        ld      a, (de)                     ; First byte in FCB is 0 or 1-16. We want 0=>A, 15=>P
-        ld      (KERNEL_BDOS.current_esxdos.diskname), a; Save this into the cache, to go with file and path
-        cp      0                           ; 0 = no explicit drive passed
-        jr      nz, .drive_and_user_to_path ;   Yes, use that
-        ld      a, (current_disk)      ;   No, load default, which is indexed from 0
-        inc     a                           ;       Adjust 0-15 to 1-16
-.drive_and_user_to_path:
-        dec     a                           ; +1&-1 Hack works, drives indexed from 0 again.
-        and     %00001111
-        ld      b, a                        ; Copy drive letter into B
+        push    de
+        ld      a, (de)
+        ld      (current_esxdos.diskname), a
+        call    drive_byte                  ; A = 0-15
+        ld      b, a
         call    set_login_drive
-        ld      a, (current_user)      ; Load current user, FCBs don't carry this
-        ld      c, a                        ; Copy User number letter into c
-        
-        ld      hl, KERNEL_BDOS.current_esxdos.filepath
-
-        ; Setup drive in B, 0==A, 1==B, etc.   User in C, 0 thru 15.  HL==buffer start.
-        call    KERNEL_BDOS.drive_and_user_to_path; Call the converter, returns with HL = end of Path
-        ; Fall through to filename
-        
-.filename
-        pop     hl : push hl                ; hl = FCB, again, keep original DE on stack
-        inc     hl                          ; hl now points to filename start
-        ld      de, KERNEL_BDOS.current_esxdos.filename; de = filename_buffer
+        ld      a, (current_user)
+        ld      c, a
+        ld      hl, current_esxdos.filepath
+        call    drive_and_user_to_path
+        pop     de
+        push    de
+        inc     de                          ; f1
+        ld      hl, current_esxdos.filename
         ld      b, 8
-        ld      c, 0
-.fcb_append_filename:                   ; Part 1== filename
-        ld      a, (hl)                     ; a contains filename char
+        call    .field
+        ld      (hl), '.'
         inc     hl
-        and     %01111111                   ; Drop the attribute bit
-        cp      0                           ; is A==NULL, EoFilepart
-        jr      z, .fcb_append_dot
-        cp      ' '                         ; or A==" ", also EoFilepart
-        jr      z, .fcb_append_dot
-        ld      (de), a                     ; append valid char to buffer
-        inc     de                          ; extend string
-        djnz    .fcb_append_filename        ; do it all again, hl already +1ed
-.fcb_append_dot:                       ; Part 2==dot
-        ld      a, '.'                      ; ...seperator dot
-        ld      (de), a                     ; ...Append to filename cache
-        inc     de                          ; Extend filename cache String
-        pop     hl : push hl                ; Put FCB in HL, again
-        ld      bc, 9                       ; Move along by 9 places (drive no+filename)
-        add     hl, bc                      ; HL now points at extension
-
-        ld      b, 3
-.fcb_append_fileext:                    ; Part 3==Extension
-        ld      a, (hl)                     ; Load character
-        inc     hl                          ; move pointer
-        and     %01111111                   ; Drop the attribute bit
-        cp      0                           ; Is A==NULL, EoFileext
-        jr      z, .done
-        cp      ' '                         ; or A==" ", also EoFileext
-        jr      z, .done
-        ld      (de), a
-        inc     de
-        djnz    .fcb_append_fileext
-.done:
-        xor     a                           ; A=0
-        ld      (de),a                      ; Terminate string
-        pop     de                          ; Restore DE, balance stack
+        ld      b, 3                        ; DE is at t1
+        call    .field
+        ld      (hl), 0
+        pop     de
         ret
-        
+;
+; Append the B character name field at DE to HL, up to its first space or 0,
+; without the attribute bits. DE ends after the field, whatever its length.
+.field:
+        ld      a, (de)
+        inc     de
+        and     %01111111
+        jr      z, .rest
+        cp      ' '
+        jr      z, .rest
+        ld      (hl), a
+        inc     hl
+        djnz    .field
+        ret
+.rest:
+        dec     b
+        ret     z
+        inc     de
+        jr      .rest
 
 ;
 ;-----------------------------------------------------------------------------
@@ -489,6 +466,9 @@ set_login_drive:
 ; disk when that is 0.
 fcb_drive:
         ld      a, (BDOS.fcb_cache)
+;
+; The same for the drive byte in A
+drive_byte:
         or      a
         jr      nz, .given
         ld      a, (current_disk)      ; Current disk is indexed from 0...
@@ -534,7 +514,6 @@ read_record:
         call    handle_open_fcb             ; A = esxdos handle of the file
         jr      c, .none                    ; ...File cannot be opened, no data
         ld      (io_handle), a
-        ld      de, BDOS.fcb_cache
         call    get_block_num_from_fcb      ; BCDE = record number
         call    KERNEL_MATHS.mul_bcde_by_128; BCDE = byte offset
         call    seek_io
@@ -562,7 +541,6 @@ write_record:
         ld      a, (io_readonly)
         or      a
         jr      nz, .read_only
-        ld      de, BDOS.fcb_cache
         call    get_block_num_from_fcb      ; BCDE = record number
         call    KERNEL_MATHS.mul_bcde_by_128; BCDE = byte offset
         call    seek_io
@@ -620,7 +598,6 @@ truncate_to_rc:
         push    af                          ; The caller's cr
         ld      a, 128
         ld      (BDOS.fcb_cache.cr), a
-        ld      de, BDOS.fcb_cache
         call    get_block_num_from_fcb
         call    KERNEL_MATHS.mul_bcde_by_128; BCDE = byte offset of the extent's end
         ex      de, hl
@@ -634,7 +611,6 @@ truncate_to_rc:
         jr      c, .keep                    ; The file goes on past this extent
         ld      a, (BDOS.fcb_cache.rc)
         ld      (BDOS.fcb_cache.cr), a
-        ld      de, BDOS.fcb_cache
         call    get_block_num_from_fcb
         call    KERNEL_MATHS.mul_bcde_by_128; BCDE = byte offset of the end of rc
         ld      (io_offset), de
@@ -701,7 +677,6 @@ random_to_position:
         ret     nz
         ld      de, (BDOS.fcb_cache.r0)     ; r0, r1
         ld      bc, 0
-        ld      hl, BDOS.fcb_cache
         call    set_block_num_in_fcb
         xor     a                           ; Z
         ret
@@ -1213,92 +1188,61 @@ drive_and_user_to_path:
             ; str_SDCARD:
             ;         DB "SDCARD:", 0
 ;
-; Calculate the record number from the FCB (Pointer in DE), as CP/M does:
-;     Record = ((S2 & $7F) * 32 + EX) * 128  +  CR
-; S2's bit 7 is a flag, not part of the position.
-; 32-bit result is returned in BCDE
+; BCDE = the record number the cached FCB's position names:
+;     ((s2 & $7F) * 32 + ex) * 128 + cr
+; s2's bit 7 is a flag, not part of the position. Dirties AF
 get_block_num_from_fcb:
-        ex      de, hl                  ; Swap DE & HL
-        ld      bc, 12                  ; First part, EX, is offset 12 bytes in
-        add     hl, bc                  ; So move pointer to FCB along by that
-        ld      e, (hl)                 ; And load the value of EX into E
-        inc     hl                      ; Next is S2....
-        inc     hl                      ; ....Which is 2 bytes further along
-        ld      d, (hl)                 ; Load value of S2 into D
-        ld      bc, 18                  ; and the value of CR is another 18 bytes
-        add     hl, bc                  ; HL now points to the CR record
-        ld      c, (hl)                 ; Finally, load CR into C - that's our data
-        ld      b, 0                    ; Reset B to zero
-        push    bc                      ; Stash CR
-        ld      a, d
-        and     %01111111               ; S2 without its flag bit
-        ld      l, a
-        ld      h, 0
-        add     hl, hl
-        add     hl, hl
-        add     hl, hl
-        add     hl, hl
-        add     hl, hl                  ; S2 * 32
-        ld      d, 0
-        add     hl, de                  ; Plus EX: the extent number
-        ex      de, hl
-        ld      bc, 0                   ; 32-bit value of DE is now in BCDE
-        call    KERNEL_MATHS.mul_bcde_by_128; Mul128
-        pop     hl                      ; Get 16-bit version of CR back into HL
-        add     hl, de                  ; And add DE to it
-        ex      de, hl                  ; Swap with DE, now has least signif 16bit
-        ld      h, b                    ; B into H
-        ld      l, c                    ; C into L, HL now contains BC
-        ld      bc, 0                   ; Wipe BC
-        adc     hl, bc                  ; Add BC+Carry to HL
-        ld      b, h                    ; Put H into B...
-        ld      c, l                    ; ... and L into C, BCDE now 32bit offset
-        ret
-        
-;
-; Set's "offset" in FCB  -- HL->FCB, record number in BCDE, stored as CP/M does:
-;     CR = record & $7F, EX = (record / 128) & $1F, S2 = record / 4096
-; S2's bit 7 flag is kept as it was.
-;     Preserves HL
-set_block_num_in_fcb:                  ; WAS: set_file_pointer_in_fcb
-        push    hl                          ; Stash HL for exit
-        ld      a, e                        ; Least significant byte into A
-        and     %01111111                   ; Mask least significant 7 bits from E into A
-        push    af                          ; A destined for CR, stash for now
-        sla     e                           ; Shift E left by 1 (bit 8 into carry)
-        rl      d                           ; Shift D left by 1 (bit 8 into carry, carry from E into bit 0)
-        rl      c                           ; Shift C left by 1 (bit 8 into carry, carry from D into bit 0)
-        rl      b                           ; C:D is now record / 128, the extent number
-        ld      a, d
-        and     %00011111
-        ld      e, a                        ; E = FCB->EX, extent within the module
-        ld      a, d
-        srl     c
-        rra
-        srl     c
-        rra
-        srl     c
-        rra
-        srl     c
-        rra
-        srl     c
-        rra                                 ; A = extent number / 32
+        ld      a, (BDOS.fcb_cache.s2)
         and     %01111111
-        ld      d, a                        ; D = FCB->S2, without its flag bit
-        ld      bc, 12                      ; Offset into FCB for EX
-        add     hl, bc                      ; move FCB pointer in HL->EX
-        ld      (hl), e                     ; E into EX
-        inc     hl                          ; inc pointer, skip S1
-        inc     hl                          ; inc pointer, HL now FCB->S2
+        ld      d, a
+        ld      e, 32
+        mul     d, e
+        ld      a, (BDOS.fcb_cache.ex)
+        add     de, a                       ; DE = extent number, at most 4319
+        ld      b, d
+        ld      d, 128
+        mul     d, e                        ; Records before the extent, from its low byte
+        ld      a, (BDOS.fcb_cache.cr)
+        add     de, a                       ; At most 32895
+        srl     b                           ; The high byte counts 32768 records each:
+        ld      c, b                        ; ...two make one in C
+        ld      b, 0
+        ret     nc
+        ld      a, d                        ; ...and an odd one is added to DE
+        add     a, $80
+        ld      d, a
+        ret     nc
+        inc     c
+        ret
+
+;
+; Set the cached FCB's position to record BCDE, the reverse of
+; get_block_num_from_fcb:
+;     cr = bits 0-6, ex = bits 7-11, s2 = bits 12-18
+; s2's bit 7 flag is kept. Dirties AF, BC, E, HL
+set_block_num_in_fcb:
+        ld      a, e
+        and     %01111111
+        ld      (BDOS.fcb_cache.cr), a
+        ld      a, d
+        and     %00001111                   ; Bits 8-11
+        rl      e                           ; Bit 7, into carry
+        rla
+        ld      (BDOS.fcb_cache.ex), a
+        ld      a, c
+        swapnib
+        and     %01110000                   ; Bits 16-18
+        ld      b, a
+        ld      a, d
+        swapnib
+        and     %00001111                   ; Bits 12-15
+        or      b
+        ld      b, a
+        ld      hl, BDOS.fcb_cache.s2
         ld      a, (hl)
-        and     %10000000                   ; Keep S2's flag bit
-        or      d
-        ld      (hl), a                     ; D into S2
-        ld      bc, 18                      ; Offset futher into FCB for "Current Record", CR
-        add     hl, bc                      ; hl = FCB->CR
-        pop     af                          ; Restore CR into A.
-        ld      (hl), a                     ; A into CR
-        pop     hl                          ; Restore HL=Pointer to start of FCB
+        and     %10000000
+        or      b
+        ld      (hl), a
         ret
 
 ;
@@ -1482,13 +1426,6 @@ current_esxdos:
 ;-----------------------------------------------------------------------------
 .fullpath:                      ; Drive+Path+Filename
         ds  262, $AA
-
-;
-;-----------------------------------------------------------------------------
-; ESXDOS full path, generated from above
-;-----------------------------------------------------------------------------
-.delete_flag:                   ; If file has been deleted already
-        db      0
 
 ;
 ;-----------------------------------------------------------------------------
