@@ -15,7 +15,7 @@
     MODULE DotMsg
 Startup: 
         DB CR, DPMname, " v", DPMversion, " ZX Next CP/M Emulator", CR
-        DB COPYRIGHT, "2024 D. 'Xalior' Rimron-Soutter", CR, CR, 0
+        DB COPYRIGHT, DPMyear, " D. 'Xalior' Rimron-Soutter", CR, CR, 0
 Shutdown:
         DB CR, "Returning to NextBASIC", CR, 0
         

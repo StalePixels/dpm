@@ -204,6 +204,7 @@ diskalloc:
 ;-----------------------------------------------------------------------------
     MODULE  BLINK
 frames          EQU     25                  ; Frames between flips: half a second at 50 Hz
+settle          EQU     2                   ; Frames to the first flip, which draws the cursor
 
 ; I is the table's page and NextReg $C0 bits 7:5 its offset in the page.
 ; Vector n is at 2n; vector 1 is the ESP's UART Rx, 2 the Pi's, 11 the ULA
@@ -230,8 +231,11 @@ vectors:
 ; mapped and scans the keyboard itself, so the keyboard state and the queue
 ; are left alone: the kernel touches them only with interrupts off or in
 ; that wait.
-; Every frames frames, flip the reverse bit of the cursor's cell, with bank
-; 5 in slots 2 and 3, and the userland pages back after.
+; When count reaches 0, flip the reverse bit of the cursor's cell, with
+; bank 5 in slots 2 and 3, and the userland pages back after, and count
+; frames again. The terminal sets count to settle when it moves the cursor,
+; so the first flip draws the cursor once a full frame has passed with no
+; output.
 ; The pages change with NEXTREG, which leaves the NextReg select port $243B
 ; alone. The routine runs on its own stack, so the interrupted stack holds
 ; only the return address.

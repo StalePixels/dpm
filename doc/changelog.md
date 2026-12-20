@@ -1,3 +1,15 @@
+v1.2.1
+
+ - TELNET: ENTER sends CR LF, so a BBS keeps the first key typed after it
+ - TELNET: leaving resets the console colours
+ - The dot command's copyright line shows 2024-2026, as the banner does
+ - The cursor shows when output stops, so a screen redraw does not leave inverted cells across the screen
+ - ESC [ ? 25 l and ESC [ ? 25 h (DECTCEM) hide and show the cursor
+ - The release ZIP has the dot command as DPM.dot, so SPUN installs it as C:/dot/DPM
+ - DP/M is under the MIT licence
+ - A new CCP, adapted from OpenCP/M +3's, with the same commands. ERA lists system files too, and ESC or CTRL-C during its list leaves every file
+ - The CCP loads programs of up to $F100 bytes, 128 more than before
+
 v1.2.0
 
  - FATCD shows and changes the directory of drives C: to P:

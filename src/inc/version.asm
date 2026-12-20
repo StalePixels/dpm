@@ -8,6 +8,6 @@
 ;
 ;-----------------------------------------------------------------------------
 
-    DEFINE DPMversion "1.2.0"
+    DEFINE DPMversion "1.2.1"
     DEFINE DPMname "DPM"
     DEFINE DPMyear "2024-2026"

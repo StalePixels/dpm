@@ -1,1517 +1,1164 @@
-;    ENHANCED CP/M CONSOLE COMMAND PROCESSOR (CCP) for CP/M REV. 2.2
-;    
-;    Origianl CCP disassembled by ????
-;    Original CCP disassembled further by RLC
-;    Original CCP commented by RLC
-;    Modified and generalized by John Thomas (6/20/81)
-;    Macros expanded and condtional for terminals which
-;    use form feeds to clear the screen added by
-;    Bo McCormick (6/27/81)
+;-----------------------------------------------------------------------------
+; .DPM Console Command Processor
+;-----------------------------------------------------------------------------
+; © 2026 OpenCP/M+3 contributors
+; © D. 'Xalior' Rimron-Soutter, license: https://opensource.org/license/mit
 ;
-;    Converted to Z80-style mnemonics and slightly modified
-;    for Z80 Playground by John Squires, January 2021
+; Adapted from the command processor of OpenCP/M +3, src/ccp/miniccp.zpa at
+; commit b30341c of https://github.com/damieng-zx/opencpm-plus3, made to fit
+; CP/M 2.2 and DP/M. Its licence is drive/docs/licences/LICENSE.opencpm.
 ;
-;    This is Z80CCP.ASM from https://github.com/z80playground/cpm-fat, modified
-;    for DP/M by D. 'Xalior' Rimron-Soutter, 2026. License: GNU GPL version 3,
-;    https://www.gnu.org/licenses/gpl-3.0.html
-;    
-;    ASSEMBLING THIS CCP FOR CP/M 2.2 *****
-;    You    must be using a Z-80 processor to run this
-;    program. You do not need MAC or any macro library.
-;    If you add further modifications to the program
-;    the    total size of the program must not exceed
-;    2K in order to fit under the BDOS. (Unless you change the CCP_START location!)
-;    Code must be added to use the Clear Screen command with
-;    your terminal, if it is not VT100 compatible.
-;    Also, there is a provision for a boot-up command. Place
-;    the    command to be executed on cold and warm starts at 
-;    location CBUFF.
-;    
-;    NON-STANDARD FEATURES *****
-;    The non-standard features incorporated into this CCP are:
-;    A.  The Command-Search Hierarchy, as follows --
-;        1.    Scan for a CCP-resident command and execute it if found    
-;        2.    If not CCP-resident, look for a .COM file on disk
-;        3.    If the .COM file is not found in the current user area and the current user area is not USER 0,
-;            USER 0 is selected and scanned for the file
-;        4.    If the .COM file is not found on the current logged-in disk drive, drive A: is selected
-;            and scanned for the file
-;    B.    The DIR Command no longer prints the current drive spec at    the beginning of each line
-;    C.    The TYPE Command pages its output
-;    D.    A LIST Command now exists which is like TYPE but does not page and sends its output to the LST: device
-;    E.    A CLS (Clear Screen) Command now exists which clears the screen of the terminal
-;    F.    The user number is printed as part of the command prompt;
-;        the prompt is now du>, such as A0> and A15>
-;    G.    Z80-code is used throughout to reduce the size of the CCP
-;        and give room to implement the additional functions
-;    H.    The input line buffer has been reduced in size to 100 bytes
-;    I.    The ERA Command displays the names of the files it is to erase    
-;    J.    The DIR Command has an additional special form of "DIR @"
-;        which displays all files (both non-system and system),
-;        while "DIR" displays just the non-system files
-;    K.    The Directory Display no longer displays the disk name at
-;        the beginning of each line and it now includes a '.' between
-;        the file name and file type (FILENAME.TYP)
-;    L.    The SUBMIT File Facility now expects the $$$.SUB file to be
-;        on the currently logged-in disk (as opposed to always A:)
-;    M.    The Command Line Prompt is now '$' if the command comes from
-;        a $$$.SUB file and '>' if the command comes from the user;
-;        also, the '>' is not printed until all preprocessing is completed
-;    N.    The TYPE and LIST Commands mask the MSB of each byte, so that
-;        files created by editors such as EDIT80 are "printable"
-;    O.    An EXIT Command ends DP/M and returns to NextZXOS, through
-;        function $00 of DPM control in DP/M's BIOS jump table
-;        (BIOS_CONTROL_OFS)
-
-;    DP/M ASSEMBLY *****
-;    This file is assembled on its own into CCP.COM, an image of the CCP at
-;    CCP_A. The kernel reads CCP.COM from its install folder at every
-;    cold and warm boot, so another CCP.COM can replace it. Any CCP.COM must
-;    start with the two jumps at ENTRY: the BIOS enters at CCP_A+3 with the
-;    drive and user in C, and the file must fit below the BDOS at BDOS_A.
-
+; This file is assembled on its own into CCP.COM, an image of the CCP at
+; CCP_A. The kernel reads CCP.COM from its install folder at every cold and
+; warm boot, so another CCP.COM can replace it. Any CCP.COM must start with
+; the two jumps at ENTRY: the BIOS enters at CCP_A+3 with the user in the high
+; nibble of C and the drive in the low, and the file must fit below the BDOS
+; at BDOS_A. CBUFF and CIBUFF are where CP/M 2.2's CCP has them, for the
+; command line the kernel writes there before it enters at CCP_A.
+;
+; Every built-in command is entered with HL = the text after its name, spaces
+; skipped, and A = its first character, and returns to main_loop. A command
+; that cannot go on jumps to error, which prints the word at word_ptr and "?".
+;-----------------------------------------------------------------------------
     DEVICE zxspectrumnext
     OPT reset --zxnext --syntax=abfw
     CSPECTMAP CCP.map
 
     INCLUDE "inc/addresses.asm"                 ; CCP_A, TBUFF_A
-    INCLUDE "inc/constants.asm"                 ; TRUE, FALSE
     INCLUDE "inc/ascii.asm"                     ; KERNEL_KEYBOARD.CR, LF, ESC
 
-        ORG    CCP_A        ; START OF CCP IN MEMEORY IN YOUR SYSTEM
-        
+        ORG     CCP_A
+
 ccp_start:
         DISPLAY "ccp ORG\t:\t",/H,$
-        
+
         MODULE CCP
-NLINES:     EQU    consoleRows  ; NUMBER OF LINES ON CRT SCREEN
-H19:        EQU    FALSE        ; USING HEATH H19/H89 TERMINAL
-HAZE:       EQU    FALSE        ; USING HAZELTINE 1500 TERMINAL
-FFTERM:     EQU    TRUE         ; USING TERMINAL THAT RESPONDS TO 0CH
-        
-WBOOT:      EQU    0000H        ; CP/M WARM BOOT ADDRESS
+BDOS            EQU     $0005               ; The BDOS entry in page zero
+LINE_MAX        EQU     100                 ; Longest command line
+PAGE_LINES      EQU     consoleRows-2       ; Lines TYPE shows at a time
+DIR_COLUMNS     EQU     5                   ; Names on a line of DIR
+STACK_MIN       EQU     48                  ; Least room for the stack
 
-UDFLAG:     EQU    0004H        ; USER NUMBER IS IN HIGH NYBBLE, DISK IN LOW
+ENTRY:
+        jp      run_entry
+        jp      prompt_entry
 
-BDOS:       EQU    0005H        ; BDOS FUNCTION CALL ENTRY PT
+; The command line, as BDOS function 10 takes it
+MBUFF:
+        db      LINE_MAX
+CBUFF:
+        db      0                           ; Its length
+CIBUFF:
+        ds      LINE_MAX+1, 0
 
-TFCB:       EQU    005CH        ; DEFAULT FCB BUFFER
-
-TPA:        EQU    0100H        ; BASE OF TPA
-        
-        
-        
 ;-----------------------------------------------------------------------------
-; -- CCP    Entry point
+; Entry and the command loop
 ;-----------------------------------------------------------------------------
-        
-ENTRY:    
-        jp      CCP
-        jp      CCP1
-        
-;    INPUT    COMMAND LINE AND DEFAULT COMMAND
-
-BUFLEN          EQU    100        ; MAXIMUM BUFFER LENGTH
-MBUFF:    
-                db    BUFLEN        ; 100 bytes of input buffer
-                
-CBUFF:    
-        DEFB    3        ;<== NUMBER OF VALID CHARS IN COMMAND LINE
-        
-; Character input buffer, usually pointed to by CMDINBUFF_PTR
-CIBUFF:    
-        db      'DIR '          ;<== DEFAULT (COLD BOOT) COMMAND
-        db      '    '
-        db      '    '
-        db      '    '
-CIBUF:    
-        ds      BUFLEN-15         ; 16Char (from CIBUFF) plus this  = total command buffer
-STACK_BOTTOM:
-        ds      20              ; Stack size
-STACK:                          ; Top of CPP stack
-
-; Pointer to command input buffer
-CMDINBUFF_PTR:    
-        DEFW    CIBUFF
-CIPTR:    
-        DEFW    CIBUF        ;CURRENT PNTR
-        
-;    
-;    I/O UTILITIES
-;    
-        
-;    OUTPUT <SP>
-SPACER:    
-        ld      a, ' '          ; Load accumilator with A, and fall through
-CONOUT:                         ; KERNEL.BDOS_C_WRITE                     ;EQU 2        02
-        push    bc
-        push    hl
-        ld      c, $02
-        ; Fall through to OUTPUT
-OUTPUT:
-        ld      e, a
-        call    BDOS
-        pop     hl
-        pop     bc
-        ret
-
-;    CALL    BDOS AND SAVE BC
-BDOSB:    
-        push    bc
-        call    BDOS
-        pop     bc
-        ret
-        
-;    OUTPUT CHAR IN REG A TO LIST DEVICE
-LSTOUT:    
-        PUSH    BC
-        PUSH    HL
-        LD    C,05H
-        DEFB    18H
-        DEFB    OUTPUT-$-1 AND 0FFH
-        
-;    OUTPUT <CRLF>
-CRLF:    
-        ld      a, KERNEL_KEYBOARD.CR
-        call    CONOUT
-        ld      a, KERNEL_KEYBOARD.LF
-        jr      CONOUT
-        
-; Print null terminated string pointed to by return address after a CRLF
-PRINT:    
-        ex      (sp), hl        ; Get Return address into HL
-        push    af              ; Save AF on stack
-        call    CRLF
-        call    .string_at_hl
-        pop     af              ; GET FLAGS
-        ex      (sp), hl        ; Push HL, which is StringNULL+1, back as return
-        ret
-        
-;  Print null terminated string pointed to by HL
-.string_at_hl:    
-        ld      a, (hl)         ; Get next char from string
-        inc     hl              ; Increment pointer in string
-        or      a               ; Cheap zero check
-        ret     z               ; ...Yes, zero, end of string, return
-        call    CONOUT          ; Print Char in A
-        jr      .string_at_hl
-        
-
-        ; dw KERNEL.BDOS_A_READ                      ;EQU 3        03
-        ; dw KERNEL.BDOS_A_WRITE                     ;EQU 4        04
-        ; dw KERNEL.BDOS_L_WRITE                     ;EQU 5        05
-        
-        ; dw KERNEL.BDOS_IO_GET                      ;EQU 7        07
-        ; dw KERNEL.BDOS_IO_SET                      ;EQU 8        08
-        ; dw KERNEL.BDOS_C_READSTR                   ;EQU 10       0A
-        ; dw KERNEL.BDOS_C_STAT                      ;EQU 11       0B
-        ; dw KERNEL.BDOS_S_BDOSVER                   ;EQU 12       0C
-        
-        ; dw KERNEL.BDOS_F_RENAME                    ;EQU 23       17
-        ; dw KERNEL.BDOS_DRV_LOGINVEC                ;EQU 24       18
-        ; dw KERNEL.BDOS_DRV_GET                     ;EQU 25       19
-        ; dw KERNEL.BDOS_F_DMAOFF                    ;EQU 26       1A
-        ; dw KERNEL.BDOS_DRV_ALLOCVEC                ;EQU 27       1B
-        ; dw KERNEL.BDOS_DRV_SETRO                   ;EQU 28       1C
-        ; dw KERNEL.BDOS_DRV_ROVEC                   ;EQU 29       1D
-        ; dw KERNEL.BDOS_F_ATTRIB                    ;EQU 30       1E
-        ; dw KERNEL.BDOS_DRV_DPB                     ;EQU 31       1F
-        
-        ; dw KERNEL.BDOS_F_READRAND                  ;EQU 33       21
-        ; dw KERNEL.BDOS_F_WRITERAND                 ;EQU 34       22
-        ; dw KERNEL.BDOS_F_SIZE                      ;EQU 35       23
-        ; dw KERNEL.BDOS_F_RANDREC                   ;EQU 36       24
-        ; dw KERNEL.BDOS_DRV_RESET                   ;EQU 37       25*
-        
-RESET:                      ; KERNEL.BDOS_DRV_ALLRESET                ;EQU 13       0D
-        ld      c, $0d
-        jp      BDOS
-;
-LOGIN:                          ; KERNEL.BDOS_DRV_SET                     ;EQU 14       0E
-        ld      e, a
-        ld      c, $0e
-        jp      BDOS
-;
-OPENF:    
-        XOR    A
-        LD    (FCBCR),A
-        LD    DE,FCB_DN         ; Fall through to OPEN
-;
-OPEN:                           ; KERNEL.BDOS_F_OPEN                      ;EQU 15       0F
-        LD      c, $0F                      ; Fall through to GRBDOS
-;
-GRBDOS:                         ; Turns $ff (error) into 0, turns (zero success) into 1 on return
-        call    BDOS
-        inc     a               ; SET ZERO FLAG FOR ERROR RETURN
-        ret
-;
-CLOSE:                      ; KERNEL.BDOS_F_CLOSE                     ;EQU 16       10 
-        ld      c, $10
-        jr      GRBDOS
-;
-SEARF:    
-        ld      de, FCB_DN  ; SPECIFY FCB
-;
-SEAR1:                      ; KERNEL.BDOS_F_SFIRST                    ;EQU 17       11
-        ld      c, $11
-        jr      GRBDOS
-        ; jp      BDOS
-;
-SEARN:                      ; KERNEL.BDOS_F_SNEXT                     ;EQU 18       12
-        ld      c,$12
-        jr      GRBDOS
-;
-DELETE:                     ; KERNEL.BDOS_F_DELETE                    ;EQU 19       13
-        ld      c,$13
-        jp      BDOS
-;
-READF:    
-        LD    DE,FCB_DN     ; FALL THRU TO READ
-;
-READ:                       ; KERNEL.BDOS_F_READ                      ;EQU 20       14
-        ld      c, $14
-;
-GOBDOS:    
-        call    BDOSB       ; PRESERVE B
-        or      a
-        ret
-;
-WRITE:                      ; KERNEL.BDOS_F_WRITE                     ;EQU 21       15
-        ld      c, $15
-        jr      GOBDOS
-;
-CREATE:                     ; KERNEL.BDOS_F_MAKE                      ;EQU 22       16
-        ld      c, $16
-        jr      GRBDOS
-;
-GETUSR:                     ; KERNEL.BDOS_F_USERNUM                   ;EQU 32       20
-        ld      e, $FF          ; When calling SET with 255 in E, we GET instead
-SETUSR:                     ; KERNEL.BDOS_F_USERNUM                   ;EQU 32       20
-        ld      c, $20          ; Set current User Number to value in E (or GET)
-        jp      BDOS
-        
-;    
-;    END    OF BDOS FUNCTIONS
-;    
-
-;    
-;    CCP    UTILITIES
-;    
-        
-;    DEFL    USER/DISK FLAG TO CURRENT USER AND DEFAULT DISK
-SETUD:    
-        call    GETUSR              ; Get current user number
-        add     a, a                ; x2 (And shift left 4)
-        add     a, a                ; x4 (which is same as A+A 4 times)
-        add     a, a                ; x8 (Which leaves the resultant value)
-        add     a, a                ; x16 (In the top nybble, and bottom = 0b000)
-        ld      hl, TDRIVE          ; Point at current drive number
-        or      (hl)                ; Mask with usernumber
-        ld      (UDFLAG), A         ; Save User/Drive flags
-        ret    
-        
-;    DEFL    USER/DISK FLAG TO USER 0 AND DEFAULT DISK
-SETU0D:    
-        ld      a, (TDRIVE)         ; SET USER 0/DEFAULT DISK
-        ld      (UDFLAG), a         ; SET USER/DISK NUMBER
-        ret
-        
-; Convert any character in A to upper-case
-A_TO_UCASE:    
-        cp      'a'             ; Compare to lower case a ASCII val
-        ret     c               ; Return if carry, i.e., lower than 97ASCII
-        cp      'z'+1           ; Compare to Lower case z ASCII val
-        ret     nc              ; Return is no-carry,  i.e.., higher than ASCII 122
-        and     $5f             ; Capitalise - and ASCII with 0b01011111, ie, drop bit5
-        ret
-        
-; Read next line to be processed by CCP (Console, or submitfile) and CAPITALISE it.
-READBUF:
-        ld      a, (SUBEXEC)                    ; Is there a submit file currently being parsed?
-        or      a                               ; Fast zero check
-        jr      z, .read_console                ; ...0=NO...Get console input
-
-        ld      de, SUBFCB     ; OPEN $$$.SUB
-        call    OPEN
-        jr      z, .read_console                          ; ERASE $$$.SUB IF END OF FILE AND GET CMND
-        
-        LD    A,(SUBFRC)    ; GET VALUE OF LAST RECORD IN FILE
-        DEC    A        ; PT TO NEXT TO LAST RECORD
-        LD    (SUBFCR),A    ; SAVE NEW VALUE OF LAST RECORD IN $$$.SUB
-        LD    DE,SUBFCB    ; READ LAST RECORD OF SUBMIT FILE
-        CALL    READ
-        DEFB    20H
-        DEFB    .read_console-$-1 AND 0FFH; ABORT $$$.SUB IF ERROR IN READING LAST REC
-        LD    DE,CBUFF    ; COPY LAST RECORD (NEXT SUBMIT CMND) TO CBUFF
-        LD    HL,TBUFF_A  ;   FROM TBUFF
-        LD    BC,BUFLEN    ; NUMBER OF BYTES
-        ldir
-        LD    HL,SUBFS2    ; PT TO S2 OF $$$.SUB FCB
-        LD    (HL),0        ; SET S2 TO ZERO
-        INC    HL        ; PT TO RECORD COUNT
-        DEC    (HL)        ; DECREMENT RECORD COUNT OF $$$.SUB
-        LD    DE,SUBFCB    ; CLOSE $$$.SUB
-        CALL    CLOSE
-        DEFB    28H
-        DEFB    .read_console-$-1 AND 0FFH; ABORT $$$.SUB IF ERROR
-        LD    A,'$'        ; PRINT SUBMIT PROMPT
-        CALL    CONOUT
-        LD    HL,CIBUFF    ; PRINT COMMAND LINE FROM $$$.SUB
-        CALL    PRINT.string_at_hl
-        CALL    BREAK        ; CHECK FOR ABORT (ANY CHAR)
-        jr      z, .capitialise_buffer
-        CALL    SUBKIL        ; KILL $$$.SUB IF ABORT
-        JP    RESTART        ; RESTART CCP
-.read_console:                  ; Read input from user/console
-        call    SUBKIL              ; If $$$.SUB exists, delete it
-        call    SETUD               ; Set current User+Drive mask in lower memory
-        ld      a, '>'              ; Processing done, end of prompt...
-        call    CONOUT              ; ...print it!
-        ld      c, $0a              ; Load C == function number. OA = KERNEL.BDOS_C_READSTR  
-        ld      de, MBUFF           ; DE = Input buffer Length, +1 = current length, +2 text starts
-        call    BDOS
-        call    SETU0D              ; Set User 0 on default disk number
-        ; fall through into 
-        
-; Capitalize null termianted string in CBUFF
-.capitialise_buffer:    
-        ld      hl, CBUFF           ; Point at user's entered command...
-        ld      b, (HL)             ; ...First byte is buffer-len
-.next_char:
-        inc     hl                  ; Move pointer along 1, to next valid char
-        ld      a, b                ; Remaining chars in buffer into A
-        or      a                   ; Cheap zero check
-        jr      z, .end_buff
-        ld      a, (hl)             ; Get char pointed at by HL
-        call    A_TO_UCASE          ; Capitalise, if lower case
-        ld      (hl), a             ; Store char, incase it was changed
-        dec     b                   ; Reduce buffer len counter
-        jr      .next_char          ; And loop
-.end_buff:
-        ld      (hl), a             ; Store terminating character (NULL)
-        ld      hl, CIBUFF          ; Reset Command Line pointer to first char
-        ld      (CMDINBUFF_PTR), hl        ; Set CommandInputBufferPointer to CIBUFF
-        ret
-        
-; Check for a character pending from the console, return with zeroflag if none
-BREAK:
-        push    de                  ; Save DE
-        ld      e, $ff              ; Return char & don't echo; zero if none is available
-        ld      c, $06              ; KERNEL.BDOS_C_RAWIO  ;EQU 6        06
-        call    BDOSB
-        pop     de
-        and     $7f                 ; Mask ou the MSB, while setting zero flag at same time
-        ret
-        
-; Get the currently selected drive number, returned in A
-GETDRV:    
-        ld    c, $19
-        jp    BDOS
-        
-; Set the DMA pointer to default
-DEFDMA:    
-        ld      de, TBUFF_A         ; 80H=TBUFF_A
-        ; Fallthrough to...
-        
-; Set the DMA pointer to value in DE
-DMASET:
-        ld      c, $1A
-        jp      BDOS
-        
-;    CHECK    FOR SUBMIT FILE IN EXECUTION AND ABORT IT IF SO
-SUBKIL:
-        ld      hl, SUBEXEC         ; See if a SUBmit FILE is currently being exec'ed
-        ld      a, (hl)
-        or      a                   ; "Cheap" cp 0,
-        ret     z                   ; 0=NO
-        ld      (hl), 0             ; ABORT SUBMIT FILE
-        ld      de, SUBFCB          ; DE == subfile FCB
-        jp      DELETE
-        
-; Invalid Command - print it out with a prompt as hint to user
-INVALID_COMMAND:
-        call    CRLF                ; Print NewLine
-        ld      hl, (CIPTR)         ; Set pointer to start of command line buffer
-.loop:    
-        ld      a, (hl)             ; Get Char
-        cp      ' '                 ; Is character a space?
-        jr      z, .print_qmark     ; ...Yes, print question mark
-        or      a                   ; Cheap zero check
-        jr      z, .print_qmark     ; ...Yes, print question mark
-        push    hl                  ; Save pointer to character that generated error
-        call    CONOUT              ; print error character
-        pop     hl                  ; Restore pointer
-        inc     hl                  ; Move pointer to next character
-        jr      .loop
-.print_qmark:    
-        ld      a, '?'              ; Print '?'
-        call    CONOUT
-        call    SUBKIL              ; TERMINATE ACTIVE $$$.SUB IF ANY
-        jp      RESTART              ; Restart CCP
-        
-; Check to see if DE points to a Delimiter (One of NULL, Space, or = _ . : ; < >) set zeroflag if so
-SEARCHDELIM:    
-        ld      a, (de)
-        or      a                   ; 0=Delimiter
-        ret     z                   ; ...Found
-        cp      ' '                 ; Compare to character
-        jr      c, INVALID_COMMAND
-        ret     z                   ; ...Found
-        cp      '='                 ; Compare to character
-        ret     z                   ; ...Found
-        cp      '_'                 ; Compare to character
-        ret     z                   ; ...Found
-        cp      '.'                 ; Compare to character
-        ret     z                   ; ...Found
-        cp      ':'                 ; Compare to character
-        ret     z                   ; ...Found
-        cp      ';'                 ; Compare to character
-        ret     z                   ; ...Found
-        cp      '<'                 ; Compare to character
-        ret     z                   ; ...Found
-        cp      '>'                 ; Compare to character
-        ret
-        
-; Search a string for first non-blank char, or EoString (NULL)
-SBLANK:    
-        ld      a, (de)             ; A = char pointed by DE
-        or      a                   ; Is it a zero-check?
-        ret     z                   ; ...EoString found, bail
-        cp      ' '                 ; Or is it s space?
-        ret     nz                  ; ...Not a Space found, bail
-        inc     de                  ; Increment pointer
-        jr      SBLANK              ; Try again
-        
-
-; Add  A to HL - so adds 8bit to 16bit value.
-ADDAHL:    
-        add     a, l
-        ld      l, a
-        ret     nc
-        inc     h
-        ret
-        
-; Parse commandline from DMABUF pointer, extract token and place into FCB_DN.
-; Format FCB_DN if the token appears to be a filename (FILENAME.EXT),
-; On input CMDINBUFF_PTR points to character at which to start scan;
-; On output CMDINBUFF_PTR points to character at which to continue parsing,
-;   z flag set if '?' is in the token.
-PARSECMD:
-        xor     a                   ; Start at drive/user spec byte of FCB
-.scan1:
-        ld      hl, FCB_DN          ; Destination of parsed command
-        call    ADDAHL              ; Add A (offset) to HL (fcb) pointer
-        push    hl 
-        xor     a                   ; Cheap Set A=0
-        ld      (TEMP_DR), a        ; Set tempdrive number to default, 0.
-        ld      hl, (CMDINBUFF_PTR)        ; HL point to next char in commandline
-        ex      de, hl              ; Switch char ptr into DE
-        call    SBLANK              ; Skip to first non-blank, or EoLine
-        ld      (CIPTR), de         ; CIPTR now points to first char, or EoLine
-        pop     hl                  ; Restore FCB_DN into HL
-        push    hl                  ; and save it again
-        ld      a, (de)             ; Get char DE is pointing at?
-        or      a                   ; Is it Null?  ( Cheap zero check )
-        jr      z, .defaultdrive    ; ...Yes
-        sbc     a, 'A'-1            ; Convert letter to drive number, just in case
-        ld      b, a                ; ...and store in B
-        inc     de                  ; Move pointer to point at next character
-        ld      a, (de)             ; Get character pointed at
-        cp      ':'                 ; Is it a colon?
-        jr      z, .drivespec       ; ...Yes - This was a drive after all!
-        dec     de                  ; ...Nope - restore pointer back one place
-.defaultdrive:
-        ld      a, (TDRIVE)         ; Set 1ST byte of FCB_DN as default drive
-        ld      (hl), a
-        jr      .filename
-.drivespec:
-        ld      a, b                ; Copy B into A
-        ld      (TEMP_DR), a        ; Set temporary drive from A
-        ld      (hl), b             ; Set 1st byte of FCB_DN as specified drive
-        inc     de                  ; Point to first byte after ":" in command
-.filename:
-        ld      b, $08              ; Set B to max characters in a filename
-.copynamechars:
-        call    SEARCHDELIM         ; Does DE point to a delim? 
-        jr      z, .fill_with_space ; ...Yes? Fill filename part with space.
-        inc     hl                  ; Move pointer to next byte in FCB DiskNName
-        cp      '*'                 ; Does it point to a wildcard?
-        jr      nz, .save_char      ; ...No
-        ld      (hl), '?'           ; Put '?' in FCB_DN & don't advance DE
-        jr      .copynamechars_done
-.save_char:
-        ld      (hl), a             ; Save character in FCB_DiskName
-        inc     de                  ; Move pointer to next char in command buffer
-.copynamechars_done:
-        djnz    .copynamechars      ; Loop if it's less than 8 chars
-.scan8:
-        call    SEARCHDELIM         ; 8 chars or more, now skip until next delim
-        jr      z, .filedelim
-        inc     de                  ; Move pointer to next char in commandline
-        jr      .scan8
-.fill_with_space:
-        inc     hl                  ; Point to next byte in FCB DiskNo
-        ld      (hl), ' '           ; Fill filename part with " "
-        djnz    .fill_with_space
-; EXTRA CT FILE TYPE FROM POSSIBLE FILENAME.TYP
-.filedelim:
-        ld      b, $03              ; Max chars in the filename extension
-        cp      '.'                 ; Check if (DE) is '.'
-        jr      nz, .full_with_space; ...No, decrease B, check zero & jump
-        inc     de                  ; Move pointer in commandline along 1
-.scan11:
-        call    SEARCHDELIM         ; Find next delimiter
-        jr      z, .full_with_space  ; Is Delim, copy extension
-        inc     hl                  ; PT TO NEXT BYTE IN FCB DiskNo
-        cp      '*'                 ; WILD?
-        jr      nz, .copyextchars   ; 
-        ld      (hl),'?'            ; Store '?' and don't increase pointer
-        jr      .scan13
-.copyextchars:
-        ld      (hl), a             ; Store char in FCB DiskNo
-        inc     de                  ; Inc pointer to next char in command line
-.scan13:
-        djnz    .scan11             ; ...No, decrease B and jump
-.scan14:
-        call    SEARCHDELIM         ; SKIP REST OF CHARS AFTER 3-CHAR TYPE TO
-        jr      z, .wipe_stats      ;   DELIMITER
-        inc     de
-        jr      .scan14
-.full_with_space:    
-        inc     hl                  ; Increment string pointer
-        ld      (hl), ' '           ; Set char at pointer to space
-        djnz    .full_with_space    ; ...No, decrease B, check zero & jump
-.wipe_stats:                        ; Fill EX, S1, S2, & RC with zeroes
-        ld      b, 4                ; 4 byte counter
-.fill_with_null:
-        inc     hl                  ; Inc pointer to next byte in FCB DiskNo
-                ; push af : push bc : push de : push hl 
-                ; call CRLF : ld a, (hl) : call CONOUT : ld a, '_' : call CONOUT
-                ; pop hl : pop de: pop bc : pop af
-        ld      (hl), 0
-        djnz    .fill_with_null     ; Decrease B and jump
-            ; Scan Complete -- DE PTS TO DELIMITER BYTE AFTER TOKEN
-        ex      de, hl              ; STORE PTR TO NEXT BYTE IN COMMAND LINE
-        ld      (CMDINBUFF_PTR),HL
-;    DEFL    ZERO FLAG TO INDICATE PRESENCE OF '?' IN FILENAME.TYP
-        POP    HL        ; GET PTR TO FCB_DNIN HL
-        LD    BC,11        ; SCAN FOR '?' IN FILENAME.TYP (C=11 BYTES)
-.scan18:    
-        INC    HL        ; PT TO NEXT BYTE IN FCB DiskNo
-        LD    A,(HL)
-        CP    '?'
-        jr      nz, .scan19
-        INC    B        ; B<>0 TO INDICATE '?' ENCOUNTERED
-.scan19:    
-        DEC    C        ; COUNT DOWN
-        jr      nz, .scan18
-        LD    A,B        ; A=B=NUMBER OF '?' IN FILENAME.TYP
-        OR    A        ; SET ZERO FLAG TO INDICATE ANY '?'
-        RET    
-        
-;    
-;    CCP    BUILT-IN COMMAND TABLE AND COMMAND PROCESSOR
-;    
-; Number of built-in commands in the CCP
-NUMCMDS:    EQU    9
-; Number of unique characters to check for built-in commands (padded with spaces)
-CMDS_LEN:    EQU    4
-
-; CCP Built-in command names
-CMDS_TBL:    
-        db      'DIR '
-        db      'ERA '
-        db      'LIST'
-        db      'TYPE'
-        db      'SAVE'
-        db      'REN '
-        db      'USER'
-        db      'CLS '
-        db      'EXIT'
-        
-; CCP Built-in command function addresses
-PROC_TBL:    
-        dw      CMD_DIR
-        dw      CMD_ERA
-        dw      CMD_LIST
-        dw      CMD_TYPE
-        dw      CMD_SAVE
-        dw      CMD_REN
-        dw      CMD_USER
-        dw      CMD_CLS
-        dw      CMD_EXIT
-        dw      RUN_COM             ; Not a built-in command, execute a .COM file
-        
-; Scan CMDS_TBL, on return A=Entry (0 to NUMCMDS-1) or NUMCMDS if not found (COM file)
-CMD_BUILTIN:
-        ld      hl, CMDS_TBL        ; Pointer to command table
-        ld      c, 0                ; Offset into Command Table
-.check_cmd
-        ld      a, c                ; Check command number
-        cp      NUMCMDS             ; Does it equal total number of commands?
-        ret     nc
-        ld      de, FCB_FN           ; Pointer to stored command-name
-        ld      b, CMDS_LEN         ; Built-in command length (never longer than 8)
-.check_char:    
-        ld      a, (de)             ; Compare command to current table entry
-        cp      (hl)
-        jr      nz, .skip_cmd
-        inc     de                  ; Increase pointer for user entry...
-        inc     hl                  ; ...and for table entry
-        djnz    .check_char
-        ld      a, (de)             ; Make sure this is end of entered command too
-        cp      ' '
-        jr      nz, .next_cmd       ; ...Nope?
-        ld      a, c                ; ...Yep, save command position in A
-        ret
-.skip_cmd:
-        inc     hl                  ; Move to end of this command name, in table
-        djnz    .skip_cmd
-.next_cmd:
-        inc    c        ; INCREMENT TABLE ENTRY NUMBER
-        jr     .check_cmd
-        
-;    
-;    CCP    STARTING POINTS
-;    
-        
-; Start CCP without running the default commands
-CCP1:
-        xor     a                   ; SET NO DEFAULT COMMAND
-        ld      (CBUFF), a
-; Start CCP processing any default commands
-CCP:
-        ld      sp, STACK           ; RESET STACK
-        push    bc
-        ld      a, c                ; C=USER/DISK NUMBER (SEE LOC 4)
-        rra                         ; Extract user number from it's nybble
-        rra    
-        rra    
-        rra    
-        and     $0F
-        ld      e, a                ; SET USER NUMBER 
-        call    SETUSR
-                
-        call    RESET               ; RESET DISK SYSTEM
-
-        pop     bc
-        ld      a, c                ; C=USER/DISK NUMBER (SEE LOC 4)
-        and     $0f                 ; EXTRACT DEFAULT DISK DRIVE
-        ld      (TDRIVE), a         ; SET IT
-        call    LOGIN               ; LOG IN DEFAULT DISK
-
-        ld      de, SUBFCB           ; CHECK FOR $$$.SUB ON CURRENT DISK
-        call    SEAR1               ; "F_SFIRST"
-        dec     a                   ; Adjust A to actual returned value  (SEARF/SEARN special case)
-        cpl                         ; $ff=="Not Found", so flip all bits
-	    ld	    (SUBEXEC), a        ; Save A, found-state (0=NO $$$.SUB)
-        ld      a, (CBUFF)          ; Execute default command?
-        or      a                   ; Set zero flag, if required
-        jr      nz, RS1             ; ...0==Nothing in buffer==no exec
-
-; Display commandline and get user input
-RESTART:
-        ld      sp, STACK           ; Reset the stack to our internal location
-        call    CRLF                ; New line
-        call    GETDRV              ; Load current drive-letter into A
-        add     a, 'A'              ; Make ASCII
-        call    CONOUT              ; ...and print it
-        call    GETUSR              ; Load current user-number
-        cp      10                  ; User number > 10?
-        jr      c, .get_user_input
-        sub     10                  ; Subtract 10 from usernumber
-        push    af                  ; ...and keep a note of it
-        ld      a, '1'              ; Print 'a'
-        call    CONOUT
-        pop     af                  ; restore actual usernumber
-.get_user_input:
-        add     a, '0'              ; Output actual digit in ASCII
-        call    CONOUT
-        call    READBUF             ; Load next line of input from either user or $$$.SUB
-RS1:    call    DEFDMA              ; Point to input command line buffer (TBUFF, $0080 in base memory)
-        call    GETDRV              ; Get default drive number
-        ld      (TDRIVE),A          ; Write "Default Drive" to SET IT
-        call    PARSECMD            ; Parse commandline
-        call    nz, INVALID_COMMAND ; Command contains a "?"
-        ld      a, (TEMP_DR)        ; Does command contain a drive letter?
-        or      a                   ; Cheap zero check, NZ==YES
-        jp      nz, RUN_COM         ; ...Yes? Execute the .COM file
-        call    CMD_BUILTIN         ; Get command position in function table in A
-        ld      hl, PROC_TBL        ; Execute function pointed to by A (CCP-RESIDENT OR COM)
-        ld      e, a                ; Compute address offset into function table...
-        ld      d, 0                ; ... by turning index into 16bit number
-        add     hl, de              ; And increment the pointer table base address...
-        add     hl, de              ; ...by this value, twice. (addresses are 16bit) 
-        ld      a, (hl)             ; Cache low part off address (little endian, innit) in A
-        inc     hl                  ; ...increment pointer, now points at high part of address
-        ld      h, (hl)             ; Overwrite H with High part of address...
-        ld      l, a                ; ...copy cached low part from A into L
-        jp      (hl)                ; hl now pointer to function handler, so execute it.
-
-;    
-;    ERROR    MESSAGES
-;    
-PRINT_NOFILE:    
-        call    PRINT        ; NO FILE MESSAGE
-        db      'No Files',0
-        ret
-        
-;    
-;    MORE    CCP UTILITIES
-;    
-;    EXTRA    CT NUMBER FROM COMMAND LINE
-NUMBER:    
-        CALL    PARSECMD        ; PARSE NUMBER AND PLACE IN FCB_FN
-        LD    A,(TEMP_DR)    ; TOKEN BEGIN WITH DRIVE SPEC (D:)?
-        OR    A        ; ERROR IF SO
-        JP    NZ, INVALID_COMMAND
-        LD    HL,FCB_FN    ; PT TO TOKEN FOR CONVERSION
-        LD    BC,11        ; B=ACCUMULATED VALUE, C=CHAR COUNT
-NUM1:    
-        LD    A,(HL)        ; GET CHAR
-        CP    ' '        ; DONE IF <SP>
-        DEFB    28H
-        DEFB    NUM2-$-1 AND 0FFH
-        INC    HL        ; PT TO NEXT CHAR
-        SUB    '0'        ; CONVERT TO BINARY (ASCII 0-9 TO BINARY)
-        CP    10        ; ERROR IF >= 10
-        JP    NC, INVALID_COMMAND
-        LD    D,A        ; DIGIT IN D
-        LD    A,B        ; GET ACCUMULATED VALUE
-        AND    0E0H        ; CHECK FOR RANGE ERROR (>255)
-        JP    NZ, INVALID_COMMAND
-        LD    A,B        ; NEW VALUE = OLD VALUE * 10
-        RLCA    
-        RLCA    
-        RLCA    
-        ADD    A,B        ; CHECK FOR RANGE ERROR
-        JP    C, INVALID_COMMAND
-        ADD    A,B        ; CHECK FOR RANGE ERROR
-        JP    C, INVALID_COMMAND
-        ADD    A,D        ; NEW VALUE = OLD VALUE * 10 + DIGIT
-        JP    C, INVALID_COMMAND    ; CHECK FOR RANGE ERROR
-        LD    B,A        ; SET NEW VALUE
-        DEC    C        ; COUNT DOWN
-        DEFB    20H
-        DEFB    NUM1-$-1 AND 0FFH
-        RET    
-        
-;    REST    OF TOKEN BUFFER MUST BE <SP>
-NUM2:    
-        LD    A,(HL)        ; CHECK FOR <SP>
-        CP    ' '
-        JP    NZ, INVALID_COMMAND
-        INC    HL        ; PT TO NEXT
-        DEC    C        ; COUNT DOWN CHARS
-        DEFB    20H
-        DEFB    NUM2-$-1 AND 0FFH
-        LD    A,B        ; GET ACCUMULATED VALUE
-        RET    
-
-; Get the (A+C)th byte from the TBUFF temporary buffer, returned in A, uses HL
-BYTE_AT_AC_IN_TBUFF:
-        ld      hl, TBUFF_A         ; HL points to start at Temp Buffer
-        add     a, c                ; Calculate relative offset
-        call    ADDAHL              ; Add relative offset to start of buffer addr
-        ld      a, (hl)             ; Get byte from buffer
-        ret    
-        
-; Check if drive exists, and login if it does and isn't the default drive
-SLOGIN:    
-        xor     a                   ; Cheap a=0
-        ld      (FCB_DN), A         ; Store 0 in CCP FCB, so "use default drive" for operations
-        call    CHECKDRIVE          ; Check if drive is default or same
-        ret     z                   ; Drive is same, return
-        jp      LOGIN               ; Do drive login
-        
-;    CHECK    FOR SPECIFIED DRIVE AND LOG IN DEFAULT DRIVE IF SPECIFIED<>DEFAULT
-DLOGIN:    
-        call    CHECKDRIVE          ; Check if drive is default or same
-        RET     Z                   ; ...Yes, abort!
-        LD      A,(TDRIVE)          ; LOG IN DEFAULT DRIVE
-        JP      LOGIN
-        
-; Do actual drive login, Z flag set at exit means routine aborted for some reason
-CHECKDRIVE:    
-        ld      a, (TEMP_DR)        ; Get the drive letter requested
-        or      a                   ; Is it 0, ie current?
-        ret     z                   ; ...Yes - then don't bother checking
-        dec     a                   ; Is it 1?
-        ld      hl, TDRIVE          ; Get temp drive address
-        cp      (HL)                ; Compare 
-        ret                         ; Return, let caller handle results
-        
-;    
-;    Builtin function: DIR
-;    
-CMD_DIR:
-        ld      a, $80              ; Set system bit only "attribs flag"
-        push    af                  ; And stash it on the stack
-        call    PARSECMD            ; Extract any extra tokens such as drive & name
-        call    SLOGIN              ; Log in drive, if required
-        ld      hl, FCB_FN          ; Get pointer to FCB FileName
-        ld      a, (hl)             ; Get 1st char of the filename
-        cp      ' '                 ; Is it a " "
-        jr      z, .all_wildcard    ; ...Yes? Show all - all wildcards
-        cp      '@'                 ; Is it a "@"
-        jr      nz, .do_dir         ; ...No? Do directory. searching for specific file
-        inc     hl                  ; Move pointer along
-        ld      a, (hl)             ; Get next char, as it must be "@ "
-        dec     hl                  ; But rewind the pointer first, for later
-        cp      ' '                 ; Now, is that char a " "?
-        jr      nz, .do_dir         ; ...Nope! Just a normal directory
-        pop     af                  ; ...Yep - get "attribs flag" from the stack
-        xor     a                   ; Unset the system bit (well, all bits really)
-        push    af                  ; And stash the flag back on the stack
-.all_wildcard:
-        ld      b, 11               ; Total chars for filename and extention combined
-.pad_wildcards:
-        ld      (hl), '?'           ; Write the wildcard character to the buffer
-        inc     hl                  ; Increment pointer address
-        djnz   .pad_wildcards       ; Is B zero? If not decrement and do another wildcard
-.do_dir:
-        pop     af                  ; Get "attributes flag"
-        call    .print_dir          ; Print the directory entry
-        jp      RESTART_CCP              ; Restart CCP, which is already in memory, so fast
-.print_dir:                     ; Print directory, if high bit of A is set System Files not printed
-        ld      d, a                ; Store system-flag in D
-        ld      e, 0                ; Set Column Counter to 0
-        push    de                  ; Save system-flag and column counter
-        call    SEARF               ; Search & get first entry from directory if found
-        call    z, PRINT_NOFILE     ; ...Not found, print a friendly message and restart CCP
-.print_loop:                    ; Print Selection Loop, A=Offset from Search function
-        jr      z, .done            ; If zero flag, we're done printing
-        dec     a                   ; Adjust A to actual returned value (SEARF/SEARN special case)
-        rrca                        ; Convert number into TBUFF offset
-        rrca
-        rrca
-        and     $60
-        ld      c, a                ; C now offset into TBUFF entry
-        ld      a, 10               ; +10 places into buffer, to get System File Attr
-        call    BYTE_AT_AC_IN_TBUFF ; Get next char into A
-        pop     de                  ; Restore System Mask bit from D...
-        push    de                  ; ...and stash it again
-        and     d                   ; Mask against byte from Directory Entry
-        jr      nz, .break_check    ; Zero? Nope - Check for break
-        pop     de                  ; Get entry counter, 
-        ld      a, e                ; move E into A
-        inc     e                   ; preemtively increment E
-        push    de                  ; and save it back
-        or      a                   ; Is this the first column?
-        jr      nz, .check_eol      ; ...Nope? Check if it's last column?
-.linewrap
-        call    CRLF                ; ...Yep? Print a new line and prompt
+run_entry:
+        ld      a, 1
+        jr      enter
+prompt_entry:
+        xor     a
+enter:
+        ld      sp, stack
         push    af
         push    bc
-        call    GETDRV              ; Load current drive-letter into A
-        add     a, 'A'              ; Make ASCII
-        call    CONOUT              ; ...and print it
+        ld      c, 13                       ; Reset the disk system, which selects drive A
+        call    BDOS
         pop     bc
+        push    bc
+        ld      a, c
+        swapnib
+        and     $0F
+        call    set_user
+        pop     bc
+        ld      a, c
+        and     $0F
+        call    set_drive
+        call    sub_find
         pop     af
-.check_eol:
-        cp      $04                 ; Is this the first column?
-        jr      nz, .print_spacer   ; ...Nope? Output a spacer
-        pop de : ld e, 0 : push de
-        
-.print_spacer:
-        call    SPACER              ; Print a couple of spaces
-        ld      a, ':'              ; And then a colon
-        call    CONOUT
-        call    SPACER              ; And the couple of spaces again
-.print_filename:
-        ld      b, $01              ; Point to first byte of filename
-.print_next_char:
-        ld      a, b                ; A==Offset into filename
-        call    BYTE_AT_AC_IN_TBUFF ; Get next char into A
-        and     $7f                 ; Mask out the MSB because of how FCB attrs work
-.print_char:
-        call    CONOUT              ; Print the char we loaded into A
-        inc     b                   ; Bump the string length counter
-        ld      a, b
-        cp      12                  ; Did we reach 12 chars length?
-        jr      nc, .break_check    ; ...Yep, continue to next file
-        cp      09                  ; Did we get to end of filename part?
-        jr      nz, .print_next_char; ...Nope, do next character
-        LD      a, '.'              ; Now where a dot would be between name & ext
-        CALL    CONOUT              ; Print the dot
-        jr      .print_next_char    ; And then move along to next character
-.break_check:
-        call    BREAK               ; Did User press ESCAPE to abort listing?
-        cp      $03                 ; Was it control C?
-        jr      z, .break_notify    ; ...Yes, we're done
-        cp      $1b                 ; Was it Escape?
-        jr      z, .break_notify    ; ...Yes, we're done
-        call    SEARN               ; Get next directory entry, if exists
-        jr      .print_loop
-.break_notify:
-        call    CRLF
-        call    PRINT
-        db      "BREAK", 0
-        call    CRLF
-.done:
-        pop     de                  ; Balance stack
-        ret
-        
-;    
-;    Builtin function: ERA
-;    
-CMD_ERA:
-        call    PARSECMD                    ; Run the parser again, the the filespec in an FCB
-        cp      $0b                         ; Is the filename entirely wildcards? (11x'?')
-        jr      nz, .erase                  ; ...Nope! So do the deletes!
-        call    PRINT
-        db      'All (Y/N)?',0
-        call    READBUF                     ; Get a buffered keyboard response
-        ld      hl, CBUFF                   ; Check for <CR>
-        DEC     (hl)
-        jp      nz, RESTART                 ; Blank string == Just <CR> == Abort, restart CCP
-        inc     hl                          ; Point to response byte
-        ld      a, (hl)                     ; Get char pointed at
-        cp      'Y'                         ; Said Yes, did ye?
-        jp      nz, RESTART                 ; Nope! So do the restart CCP dance.
-        inc     hl                          ; Point to thing after the Y
-        ld      (CMDINBUFF_PTR), hl         ; Store pointer
-.erase:    
-        call    SLOGIN                      ; Make sure we've selected (Logged On) the correct disk
-        ld      a, $80                      ; Don't delete files marked "SYSTEM" (examine top bit)
-        call    CMD_DIR.print_dir           ; Print the directory of files that match to be deleted
-        ld      de, FCB_DN                  ; DE points to our FCB driveblock
-        call    DELETE                      ; BDOS Delete routine
-        jp      RESTART_CCP                      ; REENTER CCP
-        
-;    
-;    Builtin function: LIST
-;    
-CMD_LIST:    
-        LD      A, $ff                      ; Enable Printer (not sure how we will handle printers yet)
-        jr      CMD_TYPE.actual
-        
-;    
-;    Builtin function: TYPE
-;    
-CMD_TYPE:
-        xor     a                           ; Disable Printer (we don't support printers yet anyways!)
-.actual:    
-        ld      (PRINT_FLAG), a             ; Store the "Printer Enabled" flag, in case we ever find a use
-        call    PARSECMD                    ; Extract the filename specification to the FCB_*
-        jp      nz, INVALID_COMMAND         ; If there was any wildcards in our command, error out
-        call    SLOGIN                      ; "Mount" required disk
-        call    OPENF                       ; And open the file in the FCB
-        jp      z, .invalid_command         ; Error opening file, so "invalid command"
-        call    CRLF                        ; Print a newline before we start showing text
-        call    .page_set                   ; Set line count before pausing
-        ld      hl, type_char_count         ; Address of character counter
-        ld      (hl), $ff                   ; Set "char counter"=255
-        ld      b, 0                        ; Set tab counter to 0
-.loop:
-        ld      hl, type_char_count         ; Get address of char counter (again, on first loop)
-        ld      a, (hl)                     ; Get number of chars in this row
-        cp      $80                         ; Is it less than 80?
-        jr      c, .TYPE2                   ; ...Yes! Print char
-        push    hl                          ; Preserve char counter
-        call    READF                       ; Read block from disk
-        pop     hl                          ; Restore char counter
-        jr      nz, .done                   
-        xor     a                           ; RESET COUNT
-        ld      (hl), a
-.TYPE2:
-        inc     (hl)                        ; Increment character count
-        ld      hl, TBUFF_A                 ; Get address of text buffer
-        call    ADDAHL                      ; Calculate offset addr (HL+A)
-        ld      a ,(hl)                     ; Get next character
-        and     $7f                         ; Mask out most significant bit
-        cp      $1a                         ; EoF check (^Z)
-        jp      z, RESTART_CCP              ; ...Yes! So Restart CCP
-        push    af                          ; ...No - preserve char
-        ld      a, (PRINT_FLAG)             ; Use printer?
-        or      a                           ; A=0?
-        jr      z, .print_char              ; ...Yes, print the character
-        pop     af                          ; Get preserved char back for printer
-        cp      KERNEL_KEYBOARD.CR          ; RESET TAB COUNT?
-        jr      z, .TABRST
-        cp      KERNEL_KEYBOARD.LF          ; RESET TAB COUNT?
-        jr      z, .TABRST
-        cp      TAB                         ; TAB?
-        jr      z, .LTAB
-        CALL    LSTOUT                      ; LIST CHAR
-        INC     B                           ; INCREMENT CHAR COUNT
-        jr      .continue
-.TABRST:    
-        CALL    LSTOUT                      ; OUTPUT <CR>
-        LD      B,0                         ; RESET TAB COUNTER
-        jr      .continue
-.LTAB:    
-        LD      A,' '                       ; <SP>
-        CALL    LSTOUT
-        INC     B                           ; INCR POS COUNT
-        LD      A,B
-        AND     7
-        jr      nz, .LTAB
-        jr      .continue
-.print_char:    
-        pop     af                          ; Get preserved char back for screen
-        push    af                          ; SAVE CHAR
-        call    CONOUT                      ; TYPE CHAR
-        POP     af
-        cp      KERNEL_KEYBOARD.LF          ; PAGE ON <LF>
-        call    Z, .pager                   ; COUNT LINES AND PAGE
-.continue:    
-        call    BREAK                       ; CHECK FOR ABORT
-        jr      z, .loop                    ; CONTINUE IF NO CHAR
-        cp      'C'-'@'                     ; ^C?
-        jp      Z, RESTART_CCP              ; RESTART IF SO
-        cp      KERNEL_KEYBOARD.ESC         ; ESC?
-        jp      Z, RESTART_CCP              ; RESTART IF SO
-        jr      .loop
-.done:    
-        dec    a                        ; NO ERROR?
-        jp     z,RESTART_CCP    ; RESTART CCP
-        CALL    PRINT        ; PRINT READ ERROR MSG
-        DEFB    'Read Error',0
-.invalid_command:
-        CALL    DLOGIN        ; LOG IN DEFAULT DRIVE
-        JP    INVALID_COMMAND
-        
-;    
-;    Paging routines used by "TYPE"
-.pager:    
-        LD    A,(type_line_count)    ; COUNT DOWN
-        DEC    A
-        LD    (type_line_count),A
-        RET    NZ
-        PUSH    HL        ; SAVE HL
-.PAGER1:    
-        LD    C,6        ; DIRECT CONSOLE I/O
-        LD    E,0FFH        ; INPUT
-        CALL    BDOSB
-        OR    A        ; CHAR READY?
-        jr      z, .PAGER1
-        CP    'C'-'@'        ; ^C
-        JP    Z, RESTART_CCP    ; RESTART CCP
-        POP    HL        ; RESTORE HL
-.page_set:    
-        ld    a, NLINES-2           ; Scroll length = ScreenLen (NLINES) - 2
-        ld    (type_line_count), a
-        ret
-        
-;    
-;    CCP    SAVE FUNCTION (SAVE)
-;    
-CMD_SAVE:    
-        CALL    NUMBER        ; EXTRACT NUMBER FROM COMMAND LINE
-        PUSH    AF        ; SAVE IT
-        CALL    PARSECMD        ; EXTRACT FILENAME.TYPE
-        JP    NZ, INVALID_COMMAND    ; MUST BE NO '?' IN IT
-        CALL    SLOGIN        ; LOG IN SELECTED DISK
-        LD    DE,FCB_DN   ; DELETE FILE IN CASE IT ALREADY EXISTS
-        PUSH    DE
-        CALL    DELETE
-        POP    DE
-        CALL    CREATE        ; MAKE NEW FILE
-        DEFB    28H
-        DEFB    SAVE3-$-1 AND 0FFH; ERROR?
-        XOR    A        ; SET RECORD COUNT FIELD OF NEW FILE'S FCB
-        LD    (FCBCR),A
-        POP    AF        ; GET PAGE COUNT
-        LD    L,A        ; HL=PAGE COUNT
-        LD    H,0
-        ADD    HL,HL        ; DOUBLE IT FOR HL=SECTOR (128 BYTES) COUNT
-        LD    DE,TPA        ; PT TO START OF SAVE AREA (TPA)
-SAVE1:    
-        LD    A,H        ; DONE WITH SAVE?
-        OR    L        ; HL=0 IF SO
-        DEFB    28H
-        DEFB    SAVE2-$-1 AND 0FFH
-        DEC    HL        ; COUNT DOWN ON SECTORS
-        PUSH    HL        ; SAVE PTR TO BLOCK TO SAVE
-        LD    HL,128        ; 128 BYTES PER SECTOR
-        ADD    HL,DE        ; PT TO NEXT SECTOR
-        PUSH    HL        ; SAVE ON STACK
-        CALL    DMASET        ; SET DMA ADDRESS FOR WRITE (ADDRESS IN DE)
-        LD    DE,FCB_DN   ; WRITE SECTOR
-        CALL    WRITE
-        POP    DE        ; GET PTR TO NEXT SECTOR IN DE
-        POP    HL        ; GET SECTOR COUNT
-        DEFB    20H
-        DEFB    SAVE3-$-1 AND 0FFH; WRITE ERROR?
-        DEFB    18H
-        DEFB    SAVE1-$-1 AND 0FFH; CONTINUE
-SAVE2:    
-        LD    DE,FCB_DN   ; CLOSE SAVED FILE
-        CALL    CLOSE
-        INC    A        ; ERROR?
-        DEFB    20H
-        DEFB    SAVE4-$-1 AND 0FFH
-SAVE3:    
-        CALL    PRINT
-        DEFB    'No Space',0
-SAVE4:    
-        CALL    DEFDMA        ; SET DMA TO 0080
-        JP    RESTART_CCP        ; RESTART CCP
-        
-;    
-;    CCP    RENAME FILE FUNCTION (REN)
-;    
-CMD_REN:    
-        CALL    PARSECMD        ; EXTRACT FILE NAME
-        JP    NZ, INVALID_COMMAND    ; ERROR IF ANY '?' IN IT
-        LD    A,(TEMP_DR)    ; SAVE CURRENT DEFAULT DISK
-        PUSH    AF
-        CALL    SLOGIN        ; LOG IN SELECTED DISK
-        CALL    SEARF        ; LOOK FOR SPECIFIED FILE
-        DEFB    28H
-        DEFB    REN0-$-1 AND 0FFH; CONTINUE IF NOT FOUND
-        CALL    PRINT
-        DEFB    'File Exists',0
-        jr      RENRET
-REN0:    
-        LD    HL,FCB_DN   ; SAVE NEW FILE NAME
-        LD    DE,FCBDM
-        LD    BC,16        ; 16 BYTES
-        ldir
-        LD    HL,(CMDINBUFF_PTR)    ; GET PTR TO NEXT CHAR IN COMMAND LINE
-        EX    DE,HL        ; ... IN DE
-        CALL    SBLANK        ; SKIP TO NON-BLANK
-        CP    '='        ; '=' OR UNDERSCORE OK
-        DEFB    28H
-        DEFB    REN1-$-1 AND 0FFH
-        CP    5FH
-        DEFB    20H
-        DEFB    REN4-$-1 AND 0FFH
-REN1:    
-        EX    DE,HL        ; PT TO CHAR AFTER '=' OR UNDERSCORE IN HL
-        INC    HL
-        LD    (CMDINBUFF_PTR),HL    ; SAVE PTR TO OLD FILE NAME
-        CALL    PARSECMD        ; EXTRACT FILENAME.TYP TOKEN
-        DEFB    20H
-        DEFB    REN4-$-1 AND 0FFH; ERROR IF ANY '?'
-        POP    AF        ; GET OLD DEFAULT DRIVE
-        LD    B,A        ; SAVE IT
-        LD    HL,TEMP_DR    ; COMPARE IT AGAINST CURRENT DEFAULT DRIVE
-        LD    A,(HL)        ; MATCH?
-        OR    A
-        DEFB    28H
-        DEFB    REN2-$-1 AND 0FFH
-        CP    B        ; CHECK FOR DRIVE ERROR
-        LD    (HL),B
-        DEFB    20H
-        DEFB    REN4-$-1 AND 0FFH
-REN2:    
-        LD    (HL),B
-        XOR    A
-        LD    (FCB_DN),A    ; SET DEFAULT DRIVE
-        LD    DE,FCB_DN   ; RENAME FILE
-        LD    C,17H        ; BDOS RENAME FCT
-        CALL    BDOS
-        INC    A        ; ERROR? -- FILE NOT FOUND IF SO
-        DEFB    20H
-        DEFB    RENRET-$-1 AND 0FFH
-REN3:    
-        call    PRINT_NOFILE        ; PRINT NO FILE MSG
-RENRET:    
-        JP    RESTART_CCP        ; RESTART CCP
-REN4:    
-        CALL    DLOGIN        ; LOG IN DEFAULT DRIVE
-        JP    INVALID_COMMAND
-        
-;    
-;    CCP    SET USER NUMBER FUNCTION
-;    
-MAXUSR:    EQU    15        ; MAXIMUM USER AREA ACCESSABLE
-CMD_USER:    
-        call    NUMBER        ; EXTRACT USER NUMBER FROM COMMAND LINE
-        cp      MAXUSR+1    ; ERROR IF >= MAXUSR
-        jp      NC, INVALID_COMMAND
-        ld      E,A        ; PLACE USER NUMBER IN E
-        ld      A,(FCB_FN)    ; CHECK FOR PARSE ERROR
-        cp      ' '        ; <SP>=ERROR
-        jp      Z, INVALID_COMMAND
-        call    SETUSR        ; SET SPECIFIED USER
-.restart:
-        jp      RESTART_CCP.drive_changed        ; RESTART CCP (NO DEFAULT LOGIN)
-        
+        or      a
+        jr      nz, run_line
 
-; Send VT100 escape sequences to clear screen to terminal driver
-CMD_CLS:    
-        ld      hl, CLS_STR
-        call    PRINT.string_at_hl
-        jr      CMD_USER.restart                 ; RESTART CCP (NO DEFAULT LOGIN)
-CLS_STR:
-        db      KERNEL_KEYBOARD.ESC, "[H"   ; Move cursor home
-        db      KERNEL_KEYBOARD.ESC, "[J", 0 ; Clear to end of screen
+main_loop:
+        ld      sp, stack
+        ld      de, TBUFF_A
+        call    set_dma
+        call    sub_next
+        jr      c, .console
+        ld      a, '$'
+        call    show_prompt
+        ld      hl, CIBUFF
+        call    print_text
+        call    poll_key                    ; A key stops the submit file
+        jr      z, run_line
+        call    sub_kill
+        jr      main_loop
+.console:
+        ld      a, '>'
+        call    show_prompt
+        call    read_console
 
-; End DP/M and return to NextZXOS through function $00 of DPM control in the
-; BIOS jump table, found from the warm boot address at $0001, as EXIT.COM does
-CMD_EXIT:
-        ld      hl, (REBOOT_A+1)    ; The BIOS warm boot entry
-        ld      de, BIOS_CONTROL_OFS
-        add     hl, de
-        ld      c, d                ; D = 0: function $00, exit
-        jp      (hl)                ; Does not return
-        ASSERT  BIOS_CONTROL_OFS < 256
-        
-;    
-;    NOT    CCP-RESIDENT COMMAND -- PROCESS AS TRANSCIENT
-;    
-RUN_COM:
-        call    GETUSR              ; Get the current User Number
-        ld      (TMPUSR), A         ; And stash it for later ref
-        ld      (TSELUSR), A        ; And in the Temp Selected User
-        ld      A, (FCB_FN)         ; Load A with the first character of the FCB FileName
-        cp      ' '                 ; Was it a space?
-        jr      nz, .check_error    ; ...Nope. So Transient or "Not Found" Error
-        ld      A, (TEMP_DR)        ; Get Drive Spec, current drive
-        or      A                   ; Zero == Blank
-        jp      Z, RESTART_CCP.drive_changed; We've set the new drive, now do the restart routine
-        dec     A                   ; Decrement drive number, for absolute (A=0) not relative (A=1)
-        ld      (TDRIVE), A         ; Set the new drive letter as the current default drive
-        call    SETU0D              ; After a drive change, we default to user 0
-        call    LOGIN               ; "Mount" the drive/virtual drive folder
-        jr      CMD_USER.restart    ; Reroll CCP, drive already set, pointer to commandline
-.check_error:    
-        ld      A, (FCB_FT)         ; Get the FCB Filetype
-        cp      ' '                 ; Is it a space? because Transients get called without an extension
-        jp      nz, INVALID_COMMAND ; ...No! So can't be a transient (aka executable) therefore an error
-.loadfile:
-        call    SLOGIN              ; Log in the requested drive as parsed from command
-        ld      hl, COM_EXT         ; Point at the default transient extension (src)
-        ld      de, FCB_FT          ; Point to the current FCB file extension (dest)
-        ld      bc, 3               ; Number of bytes to copy
-        ldir                        ; Do copy
-        call    OPENF               ; FBC now wants "TRANSIENT".COM file, open it.
-        jr      nz, .set_load_address
-;    ERROR ROUTINE TO SELECT USER 0 IF ALL ELSE FAILS
-        ld      a, (TSELUSR)        ; Get the previously stored selected user
-        or      a                   ; Set flags to match new value of A
-        jr      z, .select_a
-        xor     a        ; SELECT USER 0
-        ld      e, a
-        ld      (TSELUSR),A    ; RESET TEMPORARY USER NUMBER
-        call    SETUSR
-        jr      .loadfile
-; Select A drive, and attempt to load command again
-.select_a:
-        LD      HL,TEMP_DR    ; GET DRIVE FROM CURRENT COMMAND
-        XOR     A            ; A=0
-        or      (HL)
-        jp      nz, .error        ; ERROR IF ALREADY DISK A:
-        LD      (HL),1        ; SELECT DRIVE a:
-        jr      .loadfile
-.set_load_address:
-        ld      hl, TPA             ; Set start address of TPA space
-.load_sector:
-        push    hl                  ; Save address we're loading to
-        ex      de, hl              ; ... Swap, so load address is now in DE
-        call    DMASET              ; Point DMA at next sector in memory for TPA
-        ld      de, FCB_DN          ; Load DE with Disk Name (drive letter)
-        call    READ
-        jr      nz, .load_complete
-;                 push    hl
-;                 push    af
-;                 ; waste some time
-;                 ld	hl,0
-; .pause:
-;                 dec	    hl
-;                 ld	    a,h
-;                 or	    l
-;                 jp      nz,.pause
-;                 pop     af
-;                 pop     hl
-        POP     HL                  ; GET ADDRESS OF NEXT SECTOR
-        LD      DE,128              ; MOVE 128 BYTES PER SECTOR
-        ADD     HL,DE               ; PT TO NEXT SECTOR IN HL
-        LD      DE,ENTRY            ; WOULD THE NEXT SECTOR WRITE OVER THE CCP?
-        LD      A,L                 ; COMPARE ADDRESS OF NEXT SECTOR (HL)
-        SUB     E                   ;   TO START OF CCP (DE)
-        LD      A, H
-        SBC     A, D
-        jr      nc, .load_error
-        jr      .load_sector
-.load_error:
-        CALL    PRINT
-        DEFB    'Bad Load',0
-        jr      RESTART_CCP
-.load_complete:
-        pop     hl                  ; Load completed!
-        dec     a
-        jr      nz, .load_error
-        call    RESETUSR            ; Revert usernumber
-        call    DLOGIN              ; Login drive
-        call    PARSECMD            ; Search commandline for parameters/token
-        ld      hl, TEMP_DR         ; SAVE PTR TO DRIVE SPEC
-        push    hl
-        LD      A,(HL)              ; SET DRIVE SPEC
-        LD      (FCB_DN),A
-        LD      A,10H               ; Pointer offset for 2ed parameter
-        CALL    PARSECMD.scan1      ; Scan for parameter, and save (offset 16)
-        POP     HL        ; SET UP DRIVE SPECS
-        LD      A,(HL)
-        LD      (FCBDM), a
-        xor     a                       ; Fast zero A
-        ld      (FCBCR), a
-        ld      de, TFCB                ; To: Default FCB
-        ld      hl, FCB_DN              ; From: FCB Disk No
-        ld      bc, 33                  ; Length
-        ldir
-        LD      hl, CIBUFF              ; HL = Address of Char Input Buffer
-.find_params:
-        ld      a, (hl)                 ; SKIP TO END OF 2ND FILE NAME
-        or      a                       ; Null == End of Line
-        jr      z, .copy_params
-        cp      ' '                     ; Space == End of Token
-        jr      z, .copy_params
+; Run the line in the buffer: end it with 0, fold it to capitals and look its
+; first word up
+run_line:
+        ld      hl, CIBUFF
+        ld      a, (CBUFF)
+        add     hl, a
+        ld      (hl), 0
+        ld      hl, CIBUFF
+.fold:
+        ld      a, (hl)
+        or      a
+        jr      z, .start
+        cp      'a'
+        jr      c, .next
+        cp      'z'+1
+        jr      nc, .next
+        res     5, (hl)
+.next:
         inc     hl
-        jr      .find_params
-.copy_params:                       ; Copy parameters into buffer
-        ld      b, 0                    ; Character count
-        ld      de, TBUFF_A+1           ; PT TO CHAR POS
-.copy_params_char:
-        LD      a, (hl)                 ; COPY COMMAND LINE TO TBUFF
-        LD      (de), a
-        or      a                       ; DONE IF ZERO
-        jr      z, .exec
-        inc     b        ; INCR CHAR COUNT
-        inc     hl       ; PT TO NEXT
+        jr      .fold
+.start:
+        ld      bc, main_loop               ; Where a command returns to
+        push    bc
+        ld      hl, CIBUFF
+        call    skip_spaces
+        ret     z                           ; An empty line
+        cp      ';'
+        ret     z                           ; A comment
+        ld      (word_ptr), hl
+
+        inc     hl                          ; "d:" alone selects a drive
+        ld      a, (hl)
+        cp      ':'
+        jr      nz, lookup
+        inc     hl
+        call    skip_spaces
+        jr      nz, lookup
+        ld      hl, (word_ptr)
+        ld      a, (hl)
+        sub     'A'
+        cp      26
+        jp      nc, error
+
+; Select drive A, 0 for A:
+set_drive:
+        ld      e, a
+        ld      c, 14
+        jp      BDOS
+
+; Find the word at word_ptr in the command table. The word must end where the
+; name does, at a delimiter; "." does not end it, so DIR.X is a file name.
+lookup:
+        ld      de, commands
+.next:
+        ld      hl, (word_ptr)
+        ld      a, (de)
+        or      a
+        jp      z, run_program              ; The end of the table
+.char:
+        ld      a, (de)
         inc     de
-        jr      .copy_params_char
-.exec:                              ; Run the freshly loaded transient (.COM) command
-        ld      a, b                    ; Save character count
+        or      a
+        jr      z, .end
+        cp      (hl)
+        inc     hl
+        jr      z, .char
+.rest:
+        ld      a, (de)                     ; Another command: step over its name
+        inc     de
+        or      a
+        jr      nz, .rest
+        jr      .skip
+.end:
+        ld      a, (hl)
+        cp      '.'
+        jr      z, .skip
+        call    is_delim
+        jr      z, .found
+.skip:
+        inc     de                          ; And over its routine's address
+        inc     de
+        jr      .next
+.found:
+        ex      de, hl
+        ld      c, (hl)
+        inc     hl
+        ld      b, (hl)
+        push    bc
+        ex      de, hl
+        ld      (word_ptr), hl              ; What error shows until there is an argument
+        jp      skip_spaces                 ; And from there to the routine
+
+commands:
+        db      "DIR", 0
+        dw      cmd_dir
+        db      "ERA", 0
+        dw      cmd_era
+        db      "LIST", 0
+        dw      cmd_list
+        db      "TYPE", 0
+        dw      cmd_type
+        db      "SAVE", 0
+        dw      cmd_save
+        db      "REN", 0
+        dw      cmd_ren
+        db      "USER", 0
+        dw      cmd_user
+        db      "CLS", 0
+        dw      cmd_cls
+        db      "EXIT", 0
+        dw      cmd_exit
+        db      0
+
+; Print the word at word_ptr, up to a space, and "?". A submit file that is
+; running ends here. Does not return to the command.
+error:
+        call    crlf
+        ld      hl, (word_ptr)
+        call    skip_spaces
+.char:
+        ld      a, (hl)
+        inc     hl
+        or      a
+        jr      z, .end
+        cp      ' '
+        jr      z, .end
+        call    putc
+        jr      .char
+.end:
+        ld      a, '?'
+        call    putc
+        call    sub_kill
+        jp      main_loop
+
+;-----------------------------------------------------------------------------
+; Built-in commands
+;-----------------------------------------------------------------------------
+
+; DIR [@] [d:][name]: list the files that match, every file when there is no
+; name. Files with the system attribute show only with "@".
+cmd_dir:
+        ld      b, 0
+        cp      '@'
+        jr      nz, .name
+        ld      b, $80
+        inc     hl
+.name:
+        ld      a, b
+        ld      (list_system), a
+        call    get_name
+        jr      nz, .list
+        ld      hl, fcb+1
+        ld      b, 11
+.all:
+        ld      (hl), '?'
+        inc     hl
+        djnz    .all
+.list:
+        call    list_files
+        ret     nz
+no_files:
+        ld      de, msg_no_files
+        jp      print
+
+; ERA [d:]name: list the files that match, system files too, and erase them. A
+; name that is all wildcards asks first, and takes the answer from the next
+; line of a submit file that is running. ^C or ESC during the list leaves
+; every file.
+cmd_era:
+        call    get_name
+        jp      z, error
+        ld      hl, fcb+1
+        ld      b, 11
+        ld      a, '?'
+.all:
+        cp      (hl)
+        jr      nz, .erase
+        inc     hl
+        djnz    .all
+        ld      de, msg_all
+        call    print
+        call    sub_next
+        ld      hl, CIBUFF
+        push    af
+        call    nc, print_text
+        pop     af
+        call    c, read_console
+        ld      a, (CIBUFF)
+        and     $5F
+        cp      'Y'
+        ret     nz
+.erase:
+        ld      a, $80
+        ld      (list_system), a
+        call    list_files
+        ret     c
+        jr      z, no_files
+        ld      c, 19
+        jp      fcb_call
+
+; REN new=old. One drive serves both names, whichever of them gives it.
+cmd_ren:
+        call    get_one_name
+        push    hl
+        ld      hl, fcb
+        ld      de, TBUFF_A                 ; The new name, while fcb takes the old one
+        ld      bc, 12
+        ldir
+        pop     hl
+        call    skip_spaces
+        cp      '='
+        jr      z, .old
+        cp      '_'
+        jp      nz, error
+.old:
+        inc     hl
+        call    get_one_name
+        ld      hl, fcb
+        ld      a, (TBUFF_A)
+        or      a
+        jr      z, .rename                  ; The new name has no drive
+        ld      b, a
+        ld      a, (hl)
+        or      a
+        jr      z, .drive                   ; The old name has none
+        cp      b
+        jp      nz, error
+.drive:
+        ld      (hl), b
+.rename:
+        ld      hl, TBUFF_A
+        ld      de, fcb+16
+        ld      bc, 12
+        ldir
+        ld      c, 17                       ; Is the old name there?
+        call    fcb_call
+        inc     a
+        jp      z, no_files
+        ld      c, 23
+        call    fcb_call
+        inc     a
+        ret     nz
+        ld      de, msg_exists
+        jr      print
+
+; SAVE n name: write n pages of 256 bytes from TPA_A to a file, in place of
+; one of that name
+cmd_save:
+        call    get_number
+        push    af
+        call    get_one_name
+        ld      c, 19
+        call    fcb_call
+        ld      c, 22
+        call    fcb_call
+        inc     a
+        jr      z, .full
+        pop     af
+        ld      l, a
+        ld      h, 0
+        add     hl, hl                      ; HL = records
+        ld      de, TPA_A
+.record:
+        ld      a, h
+        or      l
+        jp      z, close
+        dec     hl
+        push    hl
+        push    de
+        call    set_dma
+        ld      c, 21
+        call    fcb_call
+        pop     hl
+        add     hl, 128
+        ex      de, hl
+        pop     hl
+        or      a
+        jr      z, .record
+        call    close
+.full:
+        ld      de, msg_no_space
+        call    print
+        jp      main_loop                   ; Which drops what is on the stack
+
+; Print a new line and the text at DE, up to "$"
+print:
+        push    de
+        call    crlf
+        pop     de
+print_here:
+        ld      c, 9
+        jp      BDOS
+
+; LIST name: TYPE to the LST: device, with no stops and TABs as spaces
+cmd_list:
+        xor     a
+        jr      cmd_type.start
+; TYPE name: show a text file up to its ^Z, a page at a time. ^C or ESC stops
+; either.
+cmd_type:
+        ld      a, PAGE_LINES
+.start:
+        ld      (type_page), a
+        ld      (type_lines), a
+        xor     a
+        ld      (list_column), a
+        call    get_one_name
+        call    open
+        jp      z, error
+        call    crlf
+.record:
+        ld      c, 20
+        call    fcb_call
+        or      a
+        jr      nz, close
+        ld      hl, TBUFF_A
+        ld      b, 128
+.char:
+        ld      a, (hl)
+        and     $7F
+        cp      KERNEL_KEYBOARD.CTR_Z
+        jr      z, close
+        ld      c, a
+        ld      a, (type_page)
+        or      a
+        ld      a, c
+        jr      z, .list
+        call    putc
+        cp      KERNEL_KEYBOARD.LF
+        jr      nz, .next
+        ld      a, (type_lines)
+        dec     a
+        ld      (type_lines), a
+        jr      nz, .next
+        ld      a, PAGE_LINES               ; The end of a page
+        ld      (type_lines), a
+.wait:
+        call    poll_key
+        jr      z, .wait
+        jr      c, close
+.next:
+        inc     hl
+        djnz    .char
+        call    poll_key
+        jr      nc, .record
+
+; Close the file of fcb
+close:
+        ld      c, 16
+; BDOS function C on fcb
+fcb_call:
+        ld      de, fcb
+        jp      BDOS
+
+; The character A of a LIST, at list_column of its line
+cmd_type.list:
+        ld      de, list_column
+        cp      KERNEL_KEYBOARD.TAB
+        jr      z, .tab
+        call    list_out
+        ld      a, c
+        cp      KERNEL_KEYBOARD.CR
+        jr      z, .margin
+        cp      KERNEL_KEYBOARD.LF
+        jr      z, .margin
+        ld      a, (de)
+        inc     a
+        ld      (de), a
+        jr      cmd_type.next
+.margin:
+        xor     a
+        ld      (de), a
+        jr      cmd_type.next
+.tab:
+        ld      c, ' '
+        call    list_out
+        ld      a, (de)
+        inc     a
+        ld      (de), a
+        and     7
+        jr      nz, .tab
+        jr      cmd_type.next
+
+; Send C to the LST: device. Keeps BC, DE, HL.
+list_out:
+        push    hl
+        push    de
+        push    bc
+        ld      e, c
+        ld      c, 5
+        call    BDOS
+        pop     bc
+        pop     de
+        pop     hl
+        ret
+
+; USER n: select user 0 to 15
+cmd_user:
+        call    get_number
+        cp      16
+        jp      nc, error
+; Select user A, unless it is selected already: the BDOS closes every file
+; when it selects one
+set_user:
+        push    af
+        call    get_user
+        pop     de
+        cp      d
+        ret     z
+        ld      e, d
+        jr      get_user.call
+; A = the current user
+get_user:
+        ld      e, $FF
+.call:
+        ld      c, 32
+        jp      BDOS
+
+; CLS: clear the screen
+cmd_cls:
+        ld      de, msg_cls
+        jp      print_here
+
+; EXIT: end DP/M and return to NextZXOS, through function $00 of DPM control
+; in the BIOS jump table, found from the warm boot address at $0001, as
+; EXIT.COM does. Does not return.
+cmd_exit:
+        ld      hl, (REBOOT_A+1)
+        add     hl, BIOS_CONTROL_OFS
+        ld      c, 0
+        jp      (hl)
+
+;-----------------------------------------------------------------------------
+; Programs
+;-----------------------------------------------------------------------------
+
+; Run the .COM file the word at word_ptr names. It is looked for on the drive
+; given, or the current one, for the current user and then for user 0, and
+; last, when no drive is given, on drive A for user 0. The program runs with
+; the user and drive that were selected.
+run_program:
+        ld      hl, (word_ptr)
+        call    get_one_name
+        ld      (tail_ptr), hl
+        ld      hl, fcb+9
+        ld      a, (hl)
+        cp      ' '
+        jp      nz, error                   ; A command has no type
+        ld      (hl), 'C'
+        inc     hl
+        ld      (hl), 'O'
+        inc     hl
+        ld      (hl), 'M'
+        call    get_user
+        push    af
+        call    open
+        jr      nz, .load
+        xor     a
+        call    set_user
+        call    open
+        jr      nz, .load
+        ld      hl, fcb
+        ld      a, (hl)
+        or      a
+        jr      nz, .none
+        inc     (hl)                        ; Drive A
+        call    open
+        jr      nz, .load
+.none:
+        pop     af
+        call    set_user
+        jp      error
+
+; Read the file to the TPA. When the next record has no room below the CCP it
+; goes to the default buffer, to see if the file ends there.
+.load:
+        ld      de, TPA_A
+.record:
+        push    de
+        ld      hl, CCP_A-128
+        or      a
+        sbc     hl, de                      ; Carry: no room
+        push    af
+        jr      nc, .dma
+        ld      de, TBUFF_A
+.dma:
+        call    set_dma
+        ld      c, 20
+        call    fcb_call
+        pop     bc                          ; C = the flags of the comparison
+        pop     hl
+        or      a
+        jr      nz, .loaded
+        bit     0, c
+        jr      nz, .too_big
+        add     hl, 128
+        ex      de, hl
+        jr      .record
+.too_big:
+        call    close
+        pop     af
+        call    set_user
+        call    sub_kill
+        ld      de, msg_bad_load
+        jp      print
+.loaded:
+        call    close                       ; Nothing holds the file while the program runs
+        pop     af
+        call    set_user
+
+        ld      hl, (tail_ptr)              ; The first two arguments as FCBs
+        ld      de, TFCB_A
+        call    next_name
+        ld      de, TFCB_A+16
+        call    next_name
+        ld      hl, (tail_ptr)              ; The rest of the line as the command tail
+        ld      de, TBUFF_A+1
+        ld      b, -1
+.tail:
+        ld      a, (hl)
+        ld      (de), a
+        inc     hl
+        inc     de
+        inc     b
+        or      a
+        jr      nz, .tail
+        ld      a, b
         ld      (TBUFF_A), a
-	    call    CRLF                    ; Newline before we execute our command
-        call    DEFDMA                  ; Set DMA to point to commandline buffer
-        call    SETUD                   ; Set User/Disk
-        call    TPA
-        call    SETU0D                  ; Set default user+disk after return
-        call    LOGIN                   ; Log in the disk
-        jp      RESTART                 ; Restart CCP
-        
-;    TRANSCIENT LOAD ERROR
-.error:
-        CALL    RESETUSR    ; RESET CURRENT USER NUMBER
-        ;   RESET MUST BE DONE BEFORE LOGIN
-        CALL    DLOGIN        ; LOG IN DEFAULT DISK
-        JP    INVALID_COMMAND
-        
-;    RESET    SELECTED USER NUMBER IF CHANGED
-RESETUSR:    
-        LD    A, (TMPUSR)    ; GET OLD USER NUMBER
-        LD    E, A        ; PLACE IN E
-        JP    SETUSR        ; RESET
+        ld      de, TBUFF_A
+        call    set_dma
+        call    crlf
+        ld      sp, stack
+        call    TPA_A
+        ld      sp, stack                   ; The program ended with RET
+        ld      a, (USERDRIVE_A)
+        and     $0F
+        call    set_drive
+        jp      main_loop
 
+; Open the file of fcb. Z if there is none.
+open:
+        ld      c, 15
+        call    fcb_call
+        inc     a
+        ret
 
-;
-; Static string extension for loading transient commands
-COM_EXT:
-        DEFB    'COM'
-;
-; Restart the CCP after setting/logging on the default drive
-RESTART_CCP:
-        call    DLOGIN          ; Log on the drive, and follow through
-;    ENTRY    POINT FOR RESTARTING CCP WITHOUT LOGGING IN DEFAULT DRIVE
-.drive_changed:
-        call    PARSECMD        ; Extract token from commandline
-        ld      A, (FCB_FN)     ; Get first character of it
-        sub     ' '             ; Check it's a valid ASCII char
-        ld      hl, TEMP_DR     ; Get pointer to Temp drive
-        or      (hl)            ; Check if it's zero
-        jp      nz, INVALID_COMMAND; If it's not, it's not valid
-        jp      RESTART         ; Respin CCP with new drive spec
-        
-SUBEXEC:                                ; Is there currently a subfile executing?
-        DEFB    0                       ; 0=$$$.SUB not in progress, 1==found, and processing
-        
-;    
-;    FILE    CONTROL BLOCK (FCB), ONE
-;    
-SUBFCB:    
-        db      0                       ; Disk Type
-        db      '$$$     SUB'           ; Full Filename
-        ;        nnnnnnnnxxx            ;  which is made up by
-        ;        ^^^^^^^^+++---xxx      : Extension 
-        ;        ++++++++------nnnnnnnn : Name
-        db      0                       ; Extent Number (we don't really use these)
-SUBFS1:    
-        db      0                       ;S1
-        
-SUBFS2:    
-        DEFS    1                       ;S2
-SUBFRC:    
-        DEFS    1                       ; Record Count
-        DEFS    16                      ; Disk Group Map
-SUBFCR:    
-        DEFS    1                       ; File Record Count
-        
-;    
-;    File Control Block - The FCB
-;    
-; FCB - Disk Name
-FCB_DN:
-        DEFS    1
-; FCB - File Name
-FCB_FN:
-        DEFS    8
-; FCB - File Type
-FCB_FT:
-        DEFS    3
-; FCB - Extent Number
-FCB_EX:
-        db      0
-; FCB - S1
-FCB_S1:
-        db      0 
-; FCB - S2
-FCB_S2:
-        db      0
-; FCB - Record Count
-FCB_RC:
-        db      0
-; FCB - Disk Group Map
-FCBDM:
-        DEFS    16
-; FCB - Current Record
-FCBCR:
-        DEFS    1
-        
+; The DMA address = DE
+set_dma:
+        ld      c, 26
+        jp      BDOS
 
-PRINT_FLAG:                 ; Printer enabled (0=No, $ff=Yes)
-        DEFB    0
-TDRIVE:                     ; Temp drive
-        DEFB    1
-TEMP_DR:        
-        DEFB    0
-TMPUSR:                    ; Temp User Number for Transient programs
-        DEFB    0
-TSELUSR:                   ; Temp user number for CCP
-        DEFB    0
-; OK:    
-;         DEFB    28H
-        
-;
-; Variables used by "TYPE" command
-type_char_count:    
-        db    0        ;CHAR COUNT FOR TYPE
-type_line_count:    
-        db      NLINES-2                ; Lines left on the page
-        
-        
+;-----------------------------------------------------------------------------
+; Reading the command line
+;-----------------------------------------------------------------------------
+
+; Read a line from the console into the buffer
+read_console:
+        ld      de, MBUFF
+        ld      c, 10
+        jp      BDOS
+
+; HL = the first character from HL on that is not a space or a TAB, and A =
+; it. Z at the end of the line.
+skip_spaces:
+        ld      a, (hl)
+        inc     hl
+        cp      ' '
+        jr      z, skip_spaces
+        cp      KERNEL_KEYBOARD.TAB
+        jr      z, skip_spaces
+        dec     hl
+        or      a
+        ret
+
+; Z if the character A ends a name or a word. Keeps A, BC, DE, HL.
+is_delim:
+        push    hl
+        push    bc
+        ld      hl, delims
+        ld      bc, DELIMS_LEN
+        cpir
+        pop     bc
+        pop     hl
+        ret
+delims:
+        db      0, " ", KERNEL_KEYBOARD.TAB, ".=_:;<>"
+DELIMS_LEN      EQU     $-delims
+
+; A = the decimal number, 0 to 255, at HL; HL = the character after it.
+; Anything else is an error.
+get_number:
+        ld      (word_ptr), hl
+        call    skip_spaces
+        jr      z, bad_word
+        ld      b, 0
+.digit:
+        ld      a, (hl)
+        sub     '0'
+        cp      10
+        jr      nc, .end
+        ld      c, a
+        ld      d, b
+        ld      e, 10
+        mul     d, e
+        ld      a, d
+        or      a
+        jr      nz, bad_word
+        ld      a, e
+        add     a, c
+        jr      c, bad_word
+        ld      b, a
+        inc     hl
+        jr      .digit
+.end:
+        ld      a, (hl)
+        call    is_delim
+        ld      a, b
+        ret     z
+bad_word:
+        jp      error
+
+; fcb = the file name at HL, which must be there and have no wildcard. HL =
+; the character after it.
+get_one_name:
+        call    get_name
+        jr      z, bad_word
+        push    hl
+        ld      hl, fcb+1
+        ld      bc, 11
+        ld      a, '?'
+        cpir
+        pop     hl
+        ret     nz
+        jr      bad_word
+
+; fcb = the file name at HL, wildcards allowed. HL = the character after it. Z
+; if there is no name.
+get_name:
+        call    skip_spaces
+        ld      (word_ptr), hl
+        ld      de, fcb
+        call    parse_fcb
+        cp      ':'
+        jr      z, bad_word                 ; "Q:X", or "AB:X": no such drive
+        ld      a, (fcb+1)
+        cp      ' '
+        ret
+
+; The FCB at DE = the next argument of a program at HL, blank when there is
+; none. The delimiters before the argument are skipped.
+next_name:
+        ld      a, (hl)
+        or      a
+        jr      z, parse_fcb
+        call    is_delim
+        jr      nz, parse_fcb
+        inc     hl
+        jr      next_name
+
+; Parse "d:name.typ" at HL into the 36-byte FCB at DE: the drive byte, 0 when
+; no drive A to P is given, then the name and type padded with spaces, "*" as
+; "?" to the end of its field, and 0 in the rest. Characters past 8 and 3 are
+; dropped. HL = the delimiter after it, and A = that.
+parse_fcb:
+        push    de
+        push    hl
+        ld      h, d
+        ld      l, e
+        ld      (hl), 0
+        inc     de
+        ld      bc, 35
+        ldir
+        pop     hl
+        pop     de
+        inc     hl                          ; A drive?
+        ld      a, (hl)
+        dec     hl
+        cp      ':'
+        jr      nz, .name
+        ld      a, (hl)
+        sub     'A'
+        cp      16
+        jr      nc, .name
+        inc     a
+        ld      (de), a
+        inc     hl
+        inc     hl
+.name:
+        inc     de
+        ld      b, 8
+        call    .field
+        ld      b, 3
+        cp      '.'
+        jr      nz, .pad                    ; No type: spaces
+        inc     hl
+; One field of B characters at DE from the text at HL. Returns DE = the end of
+; the field, HL = the delimiter that ended it, and A = that.
+.field:
+        ld      a, (hl)
+        cp      '*'
+        jr      z, .star
+        call    is_delim
+        jr      z, .pad
+        ld      (de), a
+        inc     de
+        inc     hl
+        djnz    .field
+        jr      .rest
+.star:
+        ld      a, '?'
+.fill:
+        ld      (de), a
+        inc     de
+        djnz    .fill
+.rest:
+        ld      a, (hl)                     ; To the end of the word
+        call    is_delim
+        ret     z
+        inc     hl
+        jr      .rest
+.pad:
+        ld      a, ' '
+        ld      (de), a
+        inc     de
+        djnz    .pad
+        ld      a, (hl)
+        ret
+
+;-----------------------------------------------------------------------------
+; The submit file
+;-----------------------------------------------------------------------------
+; SUBMIT writes $$$.SUB on the current drive for the current user: a record
+; for each line, the last line first, with the line's length and then its
+; text. The CCP takes the last record that is not used, marks it used with a
+; length of $FF, and erases the file when it takes record 0. The marks are in
+; the file, so it goes on after a warm boot has loaded the CCP again. The CCP
+; looks for the file when it is entered; sub_fcb's drive byte and sub_user
+; keep where it is, so a line may select another drive or user.
+
+; sub_fcb = $$$.SUB on the current drive for the current user, if it is there
+sub_find:
+        call    get_user
+        ld      (sub_user), a
+        call    get_drive
+        inc     a
+        ld      (sub_fcb), a
+        call    sub_open
+        ret     nz
+        xor     a
+        ld      (sub_fcb), a
+        ret
+
+; Take the next line of $$$.SUB into the command line buffer. Carry set if
+; there is none. The DMA address must be TBUFF_A.
+sub_next:
+        ld      a, (sub_fcb)
+        or      a
+        scf
+        ret     z
+        call    get_user
+        push    af
+        ld      a, (sub_user)
+        call    set_user
+        call    sub_open
+        jr      z, .ended
+        ld      c, 35                       ; r0-r2 = records in the file
+        call    sub_call
+        ld      hl, (sub_fcb+33)
+.record:
+        ld      a, h
+        or      l
+        jr      z, .ended                   ; Every record is used
+        dec     hl
+        ld      (sub_fcb+33), hl
+        push    hl
+        ld      c, 33
+        call    sub_call
+        pop     hl
+        or      a
+        jr      nz, .ended
+        ld      a, (TBUFF_A)
+        inc     a
+        jr      z, .record                  ; A used one
+        dec     a
+        cp      LINE_MAX+1
+        jr      c, .take
+        ld      a, LINE_MAX
+.take:
+        push    hl
+        ld      hl, TBUFF_A
+        ld      (hl), a
+        ld      c, a
+        ld      b, 0
+        inc     bc
+        ld      de, CBUFF
+        ldir
+        xor     a
+        ld      (de), a                     ; The 0 after the text
+        pop     hl
+        ld      a, h
+        or      l
+        jr      z, .last
+        ld      a, $FF
+        ld      (TBUFF_A), a
+        ld      c, 34                       ; Mark the record used
+        call    sub_call
+        ld      c, 16
+        call    sub_call
+        jr      .done
+.last:
+        call    sub_erase
+.done:
+        pop     af
+        call    set_user
+        or      a
+        ret
+.ended:
+        call    sub_erase
+        pop     af
+        call    set_user
+        scf
+        ret
+
+; Erase $$$.SUB, if one is running
+sub_kill:
+        ld      a, (sub_fcb)
+        or      a
+        ret     z
+        call    get_user
+        push    af
+        ld      a, (sub_user)
+        call    set_user
+        call    sub_erase
+        pop     af
+        jp      set_user
+
+; Erase $$$.SUB, which has ended
+sub_erase:
+        ld      c, 19
+        call    sub_call
+        xor     a
+        ld      (sub_fcb), a
+        ret
+
+; Open $$$.SUB. Z if there is none.
+sub_open:
+        xor     a
+        ld      (sub_fcb+12), a             ; ex
+        ld      c, 15
+        call    sub_call
+        inc     a
+        ret
+
+; BDOS function C on sub_fcb
+sub_call:
+        ld      de, sub_fcb
+        jp      BDOS
+
+;-----------------------------------------------------------------------------
+; The console
+;-----------------------------------------------------------------------------
+
+; A = the current drive, 0 for A:
+get_drive:
+        ld      c, 25
+        jp      BDOS
+
+; The prompt on a new line: the drive, the user and the character A. The user
+; and drive go to USERDRIVE_A too, where the warm boot and programs find them.
+show_prompt:
+        push    af
+        call    crlf
+        call    get_user
+        push    af
+        swapnib
+        ld      hl, USERDRIVE_A
+        ld      (hl), a
+        call    get_drive
+        ld      hl, USERDRIVE_A
+        or      (hl)
+        ld      (hl), a
+        and     $0F
+        add     a, 'A'
+        call    putc
+        pop     af
+        cp      10
+        jr      c, .unit
+        sub     10
+        push    af
+        ld      a, '1'
+        call    putc
+        pop     af
+.unit:
+        add     a, '0'
+        call    putc
+        pop     af
+        jp      putc
+
+; List the files that match fcb, system files only when list_system is $80. NZ
+; if it listed any; carry set if ^C or ESC stopped it.
+list_files:
+        xor     a
+        ld      (list_count), a
+        ld      c, 17                       ; With ex 0, one entry for each file, at TBUFF_A
+.next:
+        call    fcb_call
+        inc     a
+        jr      z, .end
+        ld      hl, list_system
+        ld      a, (TBUFF_A+10)             ; Bit 7: the system attribute
+        and     $80
+        cp      (hl)
+        jr      z, .show
+        jr      nc, .more                   ; A system file, and they are not wanted
+.show:
+        ld      hl, list_count
+        ld      a, (hl)
+        inc     (hl)
+        or      a
+        jr      z, .line
+        cp      DIR_COLUMNS
+        jr      nz, .name
+.line:
+        ld      (hl), 1
+        call    crlf                        ; A new line starts with the drive
+        ld      a, (fcb)
+        or      a
+        jr      nz, .drive
+        call    get_drive
+        inc     a
+.drive:
+        add     a, 'A'-1
+        call    putc
+.name:
+        ld      hl, msg_separator
+        call    print_text
+        ld      hl, TBUFF_A+1
+        ld      b, 8
+        call    .field
+        ld      a, '.'
+        call    putc
+        ld      b, 3
+        call    .field
+        call    poll_key
+        jr      c, .stop
+.more:
+        ld      c, 18
+        jr      .next
+.stop:
+        ld      de, msg_break
+        call    print
+        or      1                           ; NZ
+        scf
+        ret
+.end:
+        ld      a, (list_count)
+        or      a
+        ret
+.field:
+        ld      a, (hl)
+        and     $7F
+        call    putc
+        inc     hl
+        djnz    .field
+        ret
+
+; Print the text at HL, up to its 0
+print_text:
+        ld      a, (hl)
+        or      a
+        ret     z
+        call    putc
+        inc     hl
+        jr      print_text
+
+crlf:
+        ld      a, KERNEL_KEYBOARD.CR
+        call    putc
+        ld      a, KERNEL_KEYBOARD.LF
+; Print A. Keeps A, BC, DE, HL.
+putc:
+        push    hl
+        push    de
+        push    bc
+        push    af
+        ld      e, a
+        ld      c, 2
+        call    BDOS
+        pop     af
+        pop     bc
+        pop     de
+        pop     hl
+        ret
+
+; Take a key if one is waiting. Z and no carry if there is none, else NZ, and
+; carry set if it is ^C or ESC. Keeps BC, DE, HL.
+poll_key:
+        push    hl
+        push    de
+        push    bc
+        ld      e, $FF
+        ld      c, 6
+        call    BDOS
+        pop     bc
+        pop     de
+        pop     hl
+        or      a
+        ret     z
+        cp      KERNEL_KEYBOARD.CTR_C
+        jr      z, .stop
+        cp      KERNEL_KEYBOARD.ESC
+        jr      z, .stop
+        or      a
+        ret
+.stop:
+        or      a
+        scf
+        ret
+
+;-----------------------------------------------------------------------------
+; Data
+;-----------------------------------------------------------------------------
+msg_no_files:   db      "No Files$"
+msg_all:        db      "All (Y/N)?$"
+msg_exists:     db      "File Exists$"
+msg_no_space:   db      "No Space$"
+msg_bad_load:   db      "Bad Load$"
+msg_break:      db      "BREAK$"
+msg_cls:        db      KERNEL_KEYBOARD.ESC, "[H", KERNEL_KEYBOARD.ESC, "[J$"
+msg_separator:  db      " : ", 0
+
+list_system:    db      0                   ; $80 to list system files too
+list_count:     db      0                   ; Names on this line of DIR, 0 before the first
+type_page:      db      0                   ; Lines to a page, 0 for LIST
+type_lines:     db      0                   ; Lines left on this one
+list_column:    db      0                   ; Column of the line LIST is on
+word_ptr:       dw      0                   ; The word error shows
+tail_ptr:       dw      0                   ; The command line after a program's name
+sub_user:       db      0                   ; The user $$$.SUB is in
+sub_fcb:        db      0, "$$$     SUB"    ; Drive byte 0: no submit file runs
+                ds      24, 0
+fcb:            ds      32, 0
+.cr:            ds      4, 0
+
+stack           EQU     BDOS_A              ; The stack has the room up to the BDOS
+
         ENDMODULE
-ccp_end:                                   ; after last machine code byte which should be part of the binary
-;; Meta stuffs for build
+ccp_end:
         DISPLAY "ccp END\t:\t",/H,$
 
 ;-----------------------------------------------------------------------------
 ; -- Report size, export memory as binary
 ;-----------------------------------------------------------------------------
-ccpBinSz   EQU     ccp_end-ccp_start      ; Shamelessly stolen clever reporting code from .DISPLAYEDGE by Ped7g
-ccpBinPcHi EQU     (100*ccpBinSz)/(BDOS_A-CCP_A)
-ccpBinPcLo EQU     ((100*ccpBinSz)%(BDOS_A-CCP_A))*10/(BDOS_A-CCP_A)
-        DISPLAY "ccp LEN\t:\t",/D,ccpBinSz,"B\t(",/D,ccpBinPcHi,".",/D,ccpBinPcLo,"% of the space below the BDOS)"
-        
-        ASSERT  ccp_end <= BDOS_A           ; The kernel reads CCP.COM up to the BDOS
+ccpBinSz        EQU     ccp_end-ccp_start
+        DISPLAY "ccp LEN\t:\t",/D,ccpBinSz,"B, ",/D,BDOS_A-ccp_end,"B left for its stack"
+
+        ASSERT  ccp_end+CCP.STACK_MIN <= BDOS_A
         ASSERT  CCP.ENTRY == CCP_RUN_A      ; The BIOS enters here at cold boot to run a line
         ASSERT  CCP.ENTRY+3 == CCP_PROMPT_A ; and here otherwise
         ASSERT  CCP.CBUFF == CCP_CBUFF_A    ; The kernel writes the line's length here
         ASSERT  CCP.CIBUFF == CCP_CIBUFF_A  ; and its text here
-        ASSERT  CCP_CMD_MAX < CCP.BUFLEN    ; The line and its 0 fit the buffer
+        ASSERT  CCP_CMD_MAX <= CCP.LINE_MAX ; The line and its 0 fit the buffer
         SAVEBIN "../build/CCP.COM",ccp_start,ccpBinSz
-        DISPLAY "======================================================= <"

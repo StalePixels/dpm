@@ -31,6 +31,7 @@
 CR              EQU     13
 BS              EQU     8
 DEL             EQU     $7F
+ESC             EQU     27
 LF              EQU     10
 LEAVE_KEY       EQU     2                       ; CTRL-B
 IO_MODEM_BITS   EQU     %00010110               ; PUN: PTP:, RDR: PTR:, CON: BAT:
@@ -201,9 +202,9 @@ terminal:
         call    bpunch
         pop     bc
         ld      a, c
-        cp      CR                              ; CR NUL, as RFC 854 has a bare CR
+        cp      CR                              ; ENTER sends CR LF, the telnet end of line
         jr      nz, .loop
-        ld      c, 0
+        ld      c, LF
         call    bpunch
         jr      .loop
 .no_key:
@@ -732,7 +733,7 @@ msg_failed:     DB      "Cannot connect: ", 0
 msg_timeout:    DB      "no answer", 0
 msg_error:      DB      "ERROR", 0
 msg_connected:  DB      "Connected. CTRL-B leaves.", CR, LF, 0
-msg_closed:     DB      CR, LF, "Connection closed", CR, LF, 0
+msg_closed:     DB      ESC, "[0m", CR, LF, "Connection closed", CR, LF, 0
 
 ;-----------------------------------------------------------------------------
 ; Data

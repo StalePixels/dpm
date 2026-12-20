@@ -245,7 +245,7 @@ A0>TELNET 192.168.1.10 2323
 
 - The port is 23 when there is none. With no host, TELNET prints its usage.
 - TELNET does not join a WiFi network. The ESP must already be on one.
-- TELNET sends the ESP `AT`, `AT+CIPSTART`, `AT+CIPMODE=1` and `AT+CIPSEND`. Then the console shows what the remote end sends, as a VT100 with ANSI colours, and keys go to the remote end. ENTER sends CR and NUL, and DELETE sends BS (8).
+- TELNET sends the ESP `AT`, `AT+CIPSTART`, `AT+CIPMODE=1` and `AT+CIPSEND`. Then the console shows what the remote end sends, as a VT100 with ANSI colours, and keys go to the remote end. ENTER sends CR and LF, and DELETE sends BS (8). Leaving resets the console colours.
 - CTRL-B leaves. TELNET sends `+++` with a pause of a second before and after it, then `AT+CIPMODE=0` and `AT+CIPCLOSE`, and returns to the CCP.
 - When the connection cannot be made, TELNET prints the ESP's error, for example `Cannot connect: DNS Fail`, and returns to the CCP.
 - TELNET refuses every telnet option the remote end asks for (DO gets WONT, WILL gets DONT), and does not show the telnet commands.

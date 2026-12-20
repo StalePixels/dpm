@@ -1,10 +1,8 @@
 # Licences
 
-DP/M is under the MIT licence, `LICENSE.dpm`, except for `CCP.COM`.
+DP/M is under the MIT licence, `LICENSE.dpm`.
 
-## The CCP
-
-`CCP.COM` is modified from `Z80CCP.ASM` in https://github.com/z80playground/cpm-fat and is under the GNU GPL version 3. `COPYING.camelforth` is the text of that licence. The source is `src/CCP.asm` in the DP/M repository, https://github.com/Xalior/dpm.
+`CCP.COM` is adapted from the command processor of OpenCP/M +3, https://github.com/damieng-zx/opencpm-plus3, which is also under the MIT licence, `LICENSE.opencpm`.
 
 ## Drive A, user 0
 

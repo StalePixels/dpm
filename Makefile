@@ -63,7 +63,7 @@ turbo:
 
 
 dot:
-	cd src && $(SJASMPLUS) DPM.asm
+	cd src && $(SJASMPLUS) --sld=DPM.sld DPM.asm
 	$(CAT) build/DPM.dot > build/DPM		# Create a new file with CPemu.dot contents
 	$(CAT) build/kernel >> build/DPM		#   & Append kernel to dot command
 	$(CAT) build/BIOS >> build/DPM			#    & Append BIOS to dot command
@@ -72,7 +72,7 @@ dot:
 # The CCP, assembled on its own. The kernel loads it from EMU_PATH/CCP.COM
 # at every cold and warm boot.
 ccp:
-	cd src && $(SJASMPLUS) CCP.asm
+	cd src && $(SJASMPLUS) --sld=CCP.sld CCP.asm
 
 # EXIT.COM, the CP/M program that ends DP/M, built into DRIVE_A0 with the
 # other drive A, user 0 programs.
@@ -119,18 +119,20 @@ cpmish:
 	done && \
 	rm -rf $$tmp
 
-# The release ZIP, extracted by the user into C:/DPM/: the dot command DPM,
+# The release ZIP, extracted by the user into C:/DPM/: the dot command as
+# DPM.dot, which SPUN moves to C:/dot/DPM on install,
 # CCP.COM, the empty drive folders A/0..15 and B/0..15 (stored as folder
 # entries, so they exist after extraction), the DRIVE_A0 programs in A/0, and
 # the licences in docs/. Nothing else.
 release: dot ccp exit telnet
 	rm -f $(RELEASE_ZIP)
 	tmp=$$(mktemp -d) && \
-	$(CP) build/DPM build/CCP.COM $$tmp/ && \
+	$(CP) build/DPM $$tmp/DPM.dot && \
+	$(CP) build/CCP.COM $$tmp/ && \
 	for d in A B; do for u in $$($(SEQ) 0 15); do $(MKDIR) $$tmp/$$d/$$u; done; done && \
 	$(CP) $(DRIVE_A0)/*.COM $$tmp/A/0/ && \
 	$(CP) -R $(DRIVE_DOCS) $$tmp/docs && \
-	(cd $$tmp && $(ZIP) -r -X $(CURDIR)/$(RELEASE_ZIP) DPM CCP.COM A B docs) && \
+	(cd $$tmp && $(ZIP) -r -X $(CURDIR)/$(RELEASE_ZIP) DPM.dot CCP.COM A B docs) && \
 	rm -rf $$tmp
 
 # Mount the image, copy the freshly built dot, CCP.COM, the DRIVE_A0

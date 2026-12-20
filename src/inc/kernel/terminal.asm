@@ -31,7 +31,7 @@
 ;   ESC [ n g       TBC: 0 the tab stop at the cursor, 3 all of them
 ;   ESC [ ... h / l SM, RM: 20 LNM
 ;   ESC [ ? ... h/l DECSET, DECRST: 1 DECCKM (the cursor keys send ESC O x),
-;                   5 DECSCNM, 6 DECOM, 7 DECAWM
+;                   5 DECSCNM, 6 DECOM, 7 DECAWM, 25 DECTCEM
 ;   ESC [ 5 n       DSR: the reply ESC [ 0 n
 ;   ESC [ 6 n       DSR: the reply ESC [ r;c R, the cursor, relative to the
 ;                   margins in origin mode
@@ -61,9 +61,11 @@
 ;
 ; The cursor is the reverse bit of the attribute of the cell at
 ; console_pointer, flipped, so the cell shows inverted. Every entry point
-; takes it off the screen before it changes anything, and done puts it back.
-; While interrupts are on, the frame interrupt flips the bit every
-; BLINK.frames frames (BDOS.asm), so the cursor blinks.
+; takes it off the screen before it changes anything, and done gives its
+; cell to the frame interrupt (BDOS.asm). The interrupt flips the bit once
+; a full frame has passed with no output, and then every BLINK.frames
+; frames, so the cursor blinks and output never shows it on its way across
+; the screen. With DECTCEM reset there is no cursor.
 ;-----------------------------------------------------------------------------
     MODULE KERNEL_TERM
 
@@ -74,7 +76,8 @@ process:
         ; would do them. A printable character short of the last column
         ; goes into the map at the cursor and the cursor moves on; the
         ; character's cell is the cursor's, so its new attribute also takes
-        ; the cursor off it. CR, and LF outside LNM, move the cursor as
+        ; the cursor off it, and the next cell goes to the frame interrupt
+        ; as cursor_show does. CR, and LF outside LNM, move the cursor as
         ; ctl.cr and ctl.lf do, scrolling the whole console at its last row.
         ; Ground with the ASCII set means no sequence and no wrap pending.
         push    af
@@ -101,15 +104,15 @@ process:
         ld      (hl), a
         inc     hl
         ld      (state.console_pointer), hl
+        ld      a, (state.cursor_visible)
+        or      a
+        jr      z, .fast_done               ; DECTCEM reset: no cursor
+        ld      (state.cursor_shown), a
         inc     l                           ; The next cell's attribute: the cursor
         ld      a, (hl)
         ld      (state.cursor_attr), a
-        xor     attrReverse
-        ld      (hl), a
         ld      (BLINK.cell), hl
-        ld      a, 1
-        ld      (state.cursor_shown), a
-        ld      a, BLINK.frames
+        ld      a, BLINK.settle
         ld      (BLINK.count), a
 .fast_done:
 .SMC_MMU3 EQU $+3:
@@ -908,10 +911,16 @@ csi:
         jr      z, .decscnm
         cp      6
         jr      z, .decom
+        cp      25
+        jr      z, .dectcem
         cp      7
         jr      nz, .dec_next
         ld      a, c
         ld      (state.autowrap), a
+        jr      .dec_next
+.dectcem:
+        ld      a, c
+        ld      (state.cursor_visible), a
         jr      .dec_next
 .decckm:
         ld      a, c
@@ -1310,7 +1319,8 @@ set_scroll:
 
 ;
 ; Take the cursor off the screen: its cell gets back the attribute it had
-; before cursor_show, whichever way the blink has left it.
+; before cursor_show, whichever way the blink has left it, and the frame
+; interrupt no longer has a cell to flip.
 ;     Dirties HL
 cursor_hide:
         push    af
@@ -1322,30 +1332,32 @@ cursor_hide:
         ld      hl, (BLINK.cell)
         ld      a, (state.cursor_attr)
         ld      (hl), a
+        ld      hl, 0
+        ld      (BLINK.cell), hl
 .done:
         pop     af
         ret
 
 ;
-; Draw the cursor at console_pointer: flip the reverse bit of its cell, keep
-; the attribute it had, and give the cell to the frame interrupt (BLINK),
-; which flips it again every BLINK.frames frames, starting a full count from
-; now.
+; Put the cursor at console_pointer: keep the attribute its cell has, and
+; give the cell to the frame interrupt (BLINK), which flips its reverse bit
+; BLINK.settle frames from now, drawing the cursor, then every BLINK.frames
+; frames. With DECTCEM reset there is no cursor.
 ;     Dirties AF, HL
 cursor_show:
         ld      a, (state.cursor_shown)
         or      a
-        ret     nz                          ; Cursor already drawn
-        inc     a
+        ret     nz                          ; Cursor already on its cell
+        ld      a, (state.cursor_visible)
+        or      a
+        ret     z                           ; DECTCEM reset
         ld      (state.cursor_shown), a
         ld      hl, (state.console_pointer)
         inc     hl                          ; The attribute byte
         ld      a, (hl)
         ld      (state.cursor_attr), a
-        xor     attrReverse
-        ld      (hl), a
         ld      (BLINK.cell), hl
-        ld      a, BLINK.frames
+        ld      a, BLINK.settle
         ld      (BLINK.count), a
         ret
 
@@ -1684,7 +1696,7 @@ reset_values:
 .saved_paper
         DB      defaultPaper
         DB      0, 0, 0, 0, 0, 0
-        DB      1, 0, 0, 0, consoleRows-1, 0
+        DB      1, 0, 0, 0, consoleRows-1, 0, 1
 state:
 .cursor:                            ; What DECSC saves and DECRC restores
 .console_column
@@ -1726,6 +1738,8 @@ state:
         DB  consoleRows-1
 .wrap_pending                       ; 1 after a character in the last column
         DB  0
+.cursor_visible                     ; DECTCEM
+        DB  1
 .reset_end:
 .active_set                         ; The set in use, from G0 or G1
         DB  0
@@ -1762,7 +1776,7 @@ state:
         EDUP
 .debug_terminal
         DB  0
-.cursor_shown                       ; 1 while the cursor is on its cell
+.cursor_shown                       ; 1 while the frame interrupt has the cursor's cell
         DB  0
 .cursor_attr                        ; The attribute of the cursor's cell without the cursor
         DB  0

@@ -128,11 +128,11 @@ doc/dpm_architecture.md has the details of everything above.
 Licence
 -------
 
-DP/M is under the MIT licence, in LICENSE. Two parts are not:
+DP/M is under the MIT licence, in LICENSE.
 
- * The CCP, src/CCP.asm, is modified from Z80 Playground's cpm-fat
-   (https://github.com/z80playground/cpm-fat) and is under the GNU GPL
-   version 3.
+The CCP, src/CCP.asm, is adapted from the command processor of OpenCP/M +3
+(https://github.com/damieng-zx/opencpm-plus3), also under the MIT licence,
+in drive/docs/licences/LICENSE.opencpm.
 
- * The cpmish programs on drive A: keep their own licences. They are in
-   drive/docs/licences, with a list in its README.md.
+The cpmish programs on drive A: keep their own licences. They are in
+drive/docs/licences, with a list in its README.md.
